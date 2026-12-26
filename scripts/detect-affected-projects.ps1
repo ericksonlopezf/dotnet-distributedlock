@@ -1,4 +1,4 @@
-# Copyright © Erickson Lopez. MIT License.
+# Copyright (c) Erickson Lopez. MIT License.
 <#
 .SYNOPSIS
     Detects which packages are affected by a Git diff (e.g. Pull Request vs main).
@@ -31,48 +31,56 @@ $packageMap = [ordered]@{
     "Core" = @{
         patterns = @("src/EricksonLopez.DistributedLock.Abstractions/", "tests/EricksonLopez.DistributedLock.Abstractions.Tests/")
         config = "stryker-config.json"
+        workingDir = "tests/EricksonLopez.DistributedLock.Abstractions.Tests"
         outputDir = "StrykerOutput/core"
         artifact = "stryker-report-core"
     }
     "PostgreSql" = @{
         patterns = @("src/EricksonLopez.DistributedLock.PostgreSql/", "tests/EricksonLopez.DistributedLock.PostgreSql.Tests/")
         config = "stryker-postgresql-config.json"
+        workingDir = "tests/EricksonLopez.DistributedLock.PostgreSql.Tests"
         outputDir = "StrykerOutput/postgresql"
         artifact = "stryker-report-postgresql"
     }
     "SqlServer" = @{
         patterns = @("src/EricksonLopez.DistributedLock.SqlServer/", "tests/EricksonLopez.DistributedLock.SqlServer.Tests/")
         config = "stryker-sqlserver-config.json"
+        workingDir = "tests/EricksonLopez.DistributedLock.SqlServer.Tests"
         outputDir = "StrykerOutput/sqlserver"
         artifact = "stryker-report-sqlserver"
     }
     "MySql" = @{
         patterns = @("src/EricksonLopez.DistributedLock.MySql/", "tests/EricksonLopez.DistributedLock.MySql.Tests/")
         config = "stryker-mysql-config.json"
+        workingDir = "tests/EricksonLopez.DistributedLock.MySql.Tests"
         outputDir = "StrykerOutput/mysql"
         artifact = "stryker-report-mysql"
     }
     "MariaDb" = @{
         patterns = @("src/EricksonLopez.DistributedLock.MariaDb/", "tests/EricksonLopez.DistributedLock.MariaDb.Tests/")
         config = "stryker-mariadb-config.json"
+        workingDir = "tests/EricksonLopez.DistributedLock.MariaDb.Tests"
         outputDir = "StrykerOutput/mariadb"
         artifact = "stryker-report-mariadb"
     }
     "Oracle" = @{
         patterns = @("src/EricksonLopez.DistributedLock.Oracle/", "tests/EricksonLopez.DistributedLock.Oracle.Tests/")
         config = "stryker-oracle-config.json"
+        workingDir = "tests/EricksonLopez.DistributedLock.Oracle.Tests"
         outputDir = "StrykerOutput/oracle"
         artifact = "stryker-report-oracle"
     }
     "Sqlite" = @{
         patterns = @("src/EricksonLopez.DistributedLock.Sqlite/", "tests/EricksonLopez.DistributedLock.Sqlite.Tests/")
         config = "stryker-sqlite-config.json"
+        workingDir = "tests/EricksonLopez.DistributedLock.Sqlite.Tests"
         outputDir = "StrykerOutput/sqlite"
         artifact = "stryker-report-sqlite"
     }
     "Redis" = @{
         patterns = @("src/EricksonLopez.DistributedLock.Redis/", "tests/EricksonLopez.DistributedLock.Redis.Tests/")
         config = "stryker-redis-config.json"
+        workingDir = "tests/EricksonLopez.DistributedLock.Redis.Tests"
         outputDir = "StrykerOutput/redis"
         artifact = "stryker-report-redis"
     }
@@ -160,6 +168,7 @@ foreach ($pkg in $packageMap.Keys) {
         $matrixInclude += [ordered]@{
             name = $pkg
             config = $info.config
+            "working-dir" = $info.workingDir
             "output-dir" = $info.outputDir
             "artifact-name" = $info.artifact
         }

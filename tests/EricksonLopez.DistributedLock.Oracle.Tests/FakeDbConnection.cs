@@ -29,6 +29,7 @@ public sealed class FakeDbConnection : DbConnection
     public Func<CancellationToken, Task>? OpenAsyncHandler { get; set; }
 
     public List<FakeDbCommand> CommandsCreated { get; } = new();
+    public Func<DbCommand>? CustomCommandFactory { get; set; }
     public int OpenAsyncCallCount { get; private set; }
     public int DisposeAsyncCallCount { get; private set; }
     public bool WasDisposed { get; private set; }
@@ -68,6 +69,16 @@ public sealed class FakeDbConnection : DbConnection
 
     protected override DbCommand CreateDbCommand()
     {
+        if (CommandsCreated.Count >= 100)
+        {
+            throw new InvalidOperationException("FakeDbConnection command limit reached (possible infinite loop).");
+        }
+
+        if (CustomCommandFactory is not null)
+        {
+            return CustomCommandFactory();
+        }
+
         var cmd = new FakeDbCommand
         {
             ExecuteScalarAsyncHandler = ExecuteScalarAsyncHandler,

@@ -1,7 +1,7 @@
 # Quick Start Guide — EricksonLopez.DistributedLock
 
 > **Get up and running with enterprise distributed locking in .NET in under 5 minutes.**  
-> **Version**: 1.0.0 | **Ecosystem**: `EricksonLopez.*` | **Target Runtimes**: .NET 8.0, .NET 9.0, .NET 10.0
+> **Version**: 2.0.0 | **Ecosystem**: `EricksonLopez.*` | **Target Runtime**: .NET 10.0 LTS (`net10.0`)
 
 ---
 

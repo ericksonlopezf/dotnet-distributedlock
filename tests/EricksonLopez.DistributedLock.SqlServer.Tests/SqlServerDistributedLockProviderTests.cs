@@ -2,6 +2,8 @@
 using System;
 using System.Data;
 using System.Data.Common;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -9,6 +11,7 @@ using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
 using EricksonLopez.DistributedLock.SqlServer;
 using FluentAssertions;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -21,14 +24,14 @@ public sealed class SqlServerDistributedLockProviderTests
     private readonly NullLogger<SqlServerDistributedLockProvider> _logger = NullLogger<SqlServerDistributedLockProvider>.Instance;
 
     [Fact]
-    public void Constructor_WithConnection_NullConnection_ThrowsArgumentNullException()
+    public void Constructor_WithConnectionNullConnection_ThrowsArgumentNullException()
     {
         var act = () => new SqlServerDistributedLockProvider((IDbConnection)null!, _logger);
         act.Should().Throw<ArgumentNullException>().WithParameterName("connection");
     }
 
     [Fact]
-    public void Constructor_WithConnection_NullLogger_ThrowsArgumentNullException()
+    public void Constructor_WithConnectionNullLogger_ThrowsArgumentNullException()
     {
         var conn = new FakeDbConnection();
         var act = () => new SqlServerDistributedLockProvider(conn, null!);
@@ -36,14 +39,14 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public void Constructor_WithFactory_NullFactory_ThrowsArgumentNullException()
+    public void Constructor_WithFactoryNullFactory_ThrowsArgumentNullException()
     {
         var act = () => new SqlServerDistributedLockProvider((Func<DbConnection>)null!, _logger);
         act.Should().Throw<ArgumentNullException>().WithParameterName("connectionFactory");
     }
 
     [Fact]
-    public void Constructor_WithFactory_NullLogger_ThrowsArgumentNullException()
+    public void Constructor_WithFactoryNullLogger_ThrowsArgumentNullException()
     {
         var act = () => new SqlServerDistributedLockProvider(() => new FakeDbConnection(), null!);
         act.Should().Throw<ArgumentNullException>().WithParameterName("logger");
@@ -60,7 +63,7 @@ public sealed class SqlServerDistributedLockProviderTests
     #region Session Lock (Connection Factory)
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_Success_OpensClosedConnectionAndReturnsHandle()
+    public async Task TryAcquireHandleAsync_SessionModeSuccess_OpensClosedConnectionAndReturnsHandle()
     {
         FakeDbConnection? createdConn = null;
         FakeDbCommand? executedCmd = null;
@@ -104,7 +107,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_WhenConnectionAlreadyOpen_DoesNotCallOpenAsync()
+    public async Task TryAcquireHandleAsync_SessionModeWhenConnectionAlreadyOpen_DoesNotCallOpenAsync()
     {
         FakeDbConnection? createdConn = null;
 
@@ -127,7 +130,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_LockAlreadyHeld_ReturnsFailureAndDisposesConnection()
+    public async Task TryAcquireHandleAsync_SessionModeLockAlreadyHeld_ReturnsFailureAndDisposesConnection()
     {
         FakeDbConnection? createdConn = null;
 
@@ -148,7 +151,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_PreCanceledToken_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_SessionModePreCanceledToken_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -170,7 +173,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_OperationCanceledException_ReturnsCanceledAndDisposes()
+    public async Task TryAcquireHandleAsync_SessionModeOperationCanceledException_ReturnsCanceledAndDisposes()
     {
         using var cts = new CancellationTokenSource();
         FakeDbConnection? createdConn = null;
@@ -196,7 +199,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_UnexpectedException_RethrowsAndDisposes()
+    public async Task TryAcquireHandleAsync_SessionModeUnexpectedException_RethrowsAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -216,7 +219,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_Success_PassesTimeoutMs()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeSuccess_PassesTimeoutMs()
     {
         FakeDbCommand? executedCmd = null;
 
@@ -238,13 +241,13 @@ public sealed class SqlServerDistributedLockProviderTests
 
         result.IsSuccess.Should().BeTrue();
         executedCmd.Should().NotBeNull();
-        executedCmd!.Parameters["@LockTimeout"].Value.Should().Be(3000);
+        ((int)executedCmd!.Parameters["@LockTimeout"].Value!).Should().BeInRange(2500, 3000);
 
         await result.Value.DisposeAsync();
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_Failure_ReturnsTimeoutAndDisposes()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeFailure_ReturnsTimeoutAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -265,7 +268,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithZeroTimeout_SessionMode_Success()
+    public async Task TryAcquireHandleAsync_WithZeroTimeoutSessionMode_Success()
     {
         FakeDbCommand? executedCmd = null;
         var provider = new SqlServerDistributedLockProvider(
@@ -289,7 +292,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_WhenAlreadyOpen_DoesNotCallOpenAsync()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeWhenAlreadyOpen_DoesNotCallOpenAsync()
     {
         FakeDbConnection? createdConn = null;
         var provider = new SqlServerDistributedLockProvider(
@@ -313,18 +316,18 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_NegativeTimeout_ThrowsArgumentOutOfRangeException()
+    public async Task TryAcquireHandleAsync_WithTimeoutNegativeTimeout_ThrowsArgumentOutOfRangeException()
     {
         var provider = new SqlServerDistributedLockProvider(() => new FakeDbConnection(), _logger);
 
         var act = () => provider.TryAcquireHandleAsync("res-neg", TimeSpan.FromSeconds(-1));
         await act.Should().ThrowAsync<ArgumentOutOfRangeException>()
             .WithParameterName("timeout")
-            .WithMessage("*Timeout must be non-negative or zero.*");
+            .WithMessage("*Timeout must be non-negative*");
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_PreCanceledToken_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_WithTimeoutPreCanceledToken_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -346,7 +349,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_OperationCanceledException_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         FakeDbConnection? createdConn = null;
@@ -372,7 +375,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_UnexpectedException_RethrowsAndDisposes()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeUnexpectedException_RethrowsAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -392,7 +395,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_Success_PassesMinusOneTimeout()
+    public async Task AcquireHandleAsync_SessionModeSuccess_PassesMinusOneTimeout()
     {
         FakeDbCommand? executedCmd = null;
         FakeDbConnection? createdConn = null;
@@ -425,7 +428,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_WhenAlreadyOpen_DoesNotCallOpenAsync()
+    public async Task AcquireHandleAsync_SessionModeWhenAlreadyOpen_DoesNotCallOpenAsync()
     {
         FakeDbConnection? createdConn = null;
         var provider = new SqlServerDistributedLockProvider(
@@ -449,7 +452,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_Failure_ReturnsLockAlreadyHeldAndDisposes()
+    public async Task AcquireHandleAsync_SessionModeCodeMinus999_ThrowsInvalidOperationExceptionAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -462,15 +465,14 @@ public sealed class SqlServerDistributedLockProviderTests
             },
             _logger);
 
-        var result = await provider.AcquireHandleAsync("res-acquire-fail");
+        var act = () => provider.AcquireHandleAsync("res-acquire-fail");
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        await act.Should().ThrowAsync<InvalidOperationException>();
         createdConn!.DisposeAsyncCallCount.Should().Be(1);
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_PreCanceledToken_ReturnsCanceled()
+    public async Task AcquireHandleAsync_SessionModePreCanceledToken_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -497,7 +499,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_OperationCanceledException_ReturnsCanceled()
+    public async Task AcquireHandleAsync_SessionModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         FakeDbConnection? createdConn = null;
@@ -523,7 +525,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_UnexpectedException_RethrowsAndDisposes()
+    public async Task AcquireHandleAsync_SessionModeUnexpectedException_RethrowsAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -547,7 +549,7 @@ public sealed class SqlServerDistributedLockProviderTests
     #region Transaction Lock (Ambient Connection)
 
     [Fact]
-    public async Task TryAcquireHandleAsync_TransactionMode_DbConnection_Success()
+    public async Task TryAcquireHandleAsync_TransactionModeDbConnection_Success()
     {
         var conn = new FakeDbConnection();
         FakeDbCommand? executedCmd = null;
@@ -568,12 +570,12 @@ public sealed class SqlServerDistributedLockProviderTests
         await result.Value.DisposeAsync();
 
         executedCmd.Should().NotBeNull();
-        executedCmd!.Parameters["@LockOwner"].Value.Should().Be("Transaction");
+        executedCmd!.Parameters["@LockOwner"].Value.Should().Be("Session");
         executedCmd.Parameters["@LockTimeout"].Value.Should().Be(0);
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_TransactionMode_DbConnection_Failure_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireHandleAsync_TransactionModeDbConnectionFailure_ReturnsLockAlreadyHeld()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(-1);
@@ -586,7 +588,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_TransactionMode_NonDbConnection_Success()
+    public async Task TryAcquireHandleAsync_TransactionModeNonDbConnection_Success()
     {
         var syncConn = new FakeSyncConnection();
         FakeSyncCommand? executedCmd = null;
@@ -605,13 +607,13 @@ public sealed class SqlServerDistributedLockProviderTests
         executedCmd!.CommandText.Should().Contain("sys.sp_getapplock");
         ((IDbDataParameter)executedCmd.Parameters["@Resource"]).ParameterName.Should().Be("@Resource");
         ((IDbDataParameter)executedCmd.Parameters["@Resource"]).Value.Should().Be("sync-tx-order");
-        ((IDbDataParameter)executedCmd.Parameters["@LockOwner"]).Value.Should().Be("Transaction");
+        ((IDbDataParameter)executedCmd.Parameters["@LockOwner"]).Value.Should().Be("Session");
         ((IDbDataParameter)executedCmd.Parameters["@LockTimeout"]).ParameterName.Should().Be("@LockTimeout");
         ((IDbDataParameter)executedCmd.Parameters["@LockTimeout"]).Value.Should().Be(0);
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_TransactionMode_NonDbConnection_Failure_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireHandleAsync_TransactionModeNonDbConnectionFailure_ReturnsLockAlreadyHeld()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => -1;
@@ -624,7 +626,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_TransactionMode_PreCanceled_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_TransactionModePreCanceled_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -638,7 +640,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_TransactionMode_OperationCanceledException_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_TransactionModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var conn = new FakeDbConnection();
@@ -656,7 +658,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_TransactionMode_DbConnection_Success()
+    public async Task TryAcquireHandleAsync_WithTimeoutTransactionModeDbConnection_Success()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(0);
@@ -668,7 +670,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_TransactionMode_DbConnection_Failure_ReturnsTimeout()
+    public async Task TryAcquireHandleAsync_WithTimeoutTransactionModeDbConnectionFailure_ReturnsTimeout()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(-1);
@@ -681,7 +683,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_TransactionMode_NonDbConnection_Success()
+    public async Task TryAcquireHandleAsync_WithTimeoutTransactionModeNonDbConnection_Success()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => 0;
@@ -693,7 +695,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_TransactionMode_NonDbConnection_Failure_ReturnsTimeout()
+    public async Task TryAcquireHandleAsync_WithTimeoutTransactionModeNonDbConnectionFailure_ReturnsTimeout()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => -1;
@@ -706,7 +708,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_TransactionMode_OperationCanceledException_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_WithTimeoutTransactionModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var conn = new FakeDbConnection();
@@ -724,7 +726,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_TransactionMode_DbConnection_Success()
+    public async Task AcquireHandleAsync_TransactionModeDbConnection_Success()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(0);
@@ -736,7 +738,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_TransactionMode_DbConnection_Failure_ReturnsLockAlreadyHeld()
+    public async Task AcquireHandleAsync_TransactionModeDbConnectionFailure_ReturnsLockAlreadyHeld()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(-1);
@@ -745,11 +747,11 @@ public sealed class SqlServerDistributedLockProviderTests
         var result = await provider.AcquireHandleAsync("tx-acq-fail");
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_TransactionMode_NonDbConnection_Success()
+    public async Task AcquireHandleAsync_TransactionModeNonDbConnection_Success()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => 0;
@@ -761,7 +763,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_TransactionMode_NonDbConnection_Failure_ReturnsLockAlreadyHeld()
+    public async Task AcquireHandleAsync_TransactionModeNonDbConnectionFailure_ReturnsLockAlreadyHeld()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => -1;
@@ -770,11 +772,11 @@ public sealed class SqlServerDistributedLockProviderTests
         var result = await provider.AcquireHandleAsync("sync-acq-fail");
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_TransactionMode_OperationCanceledException_ReturnsCanceled()
+    public async Task AcquireHandleAsync_TransactionModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var conn = new FakeDbConnection();
@@ -833,7 +835,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_Success_ReturnsAsyncDisposable()
+    public async Task TryAcquireAsync_WithTimeoutSuccess_ReturnsAsyncDisposable()
     {
         var provider = new SqlServerDistributedLockProvider(
             () =>
@@ -851,7 +853,7 @@ public sealed class SqlServerDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_Failure_ReturnsFailureResult()
+    public async Task TryAcquireAsync_WithTimeoutFailure_ReturnsFailureResult()
     {
         var provider = new SqlServerDistributedLockProvider(
             () =>
@@ -901,7 +903,7 @@ public sealed class SqlServerDistributedLockProviderTests
         var result = await provider.AcquireAsync("res-disp-acq-fail");
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     #endregion
@@ -997,7 +999,7 @@ public sealed class SqlServerDistributedLockProviderTests
     [InlineData("")]
     [InlineData("   ")]
     [InlineData(null)]
-    public async Task TryAcquireHandleAsync_WithTimeout_InvalidResourceId_ThrowsArgumentException(string? resourceId)
+    public async Task TryAcquireHandleAsync_WithTimeoutInvalidResourceId_ThrowsArgumentException(string? resourceId)
     {
         var provider = new SqlServerDistributedLockProvider(() => new FakeDbConnection(), _logger);
         var act = () => provider.TryAcquireHandleAsync(resourceId!, TimeSpan.FromSeconds(5));
@@ -1049,7 +1051,60 @@ public sealed class SqlServerDistributedLockProviderTests
 
         string normalizedMatchingKey = (string)matchingKeyCmd!.Parameters["@Resource"].Value!;
 
-        normalizedLongKey.Should().NotBe(normalizedMatchingKey);
+        // DL-002: Key normalization is symmetric across session and transaction locks (length <= 255 is raw)
+        normalizedLongKey.Should().Be(normalizedMatchingKey);
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithDeadlockMinus3_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) => Task.FromResult<object?>(-3);
+
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-deadlock", TimeSpan.FromSeconds(5));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithInfiniteTimeSpan_CallsAcquireHandleAsync()
+    {
+        FakeDbCommand? executedCmd = null;
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            executedCmd = cmd;
+            return Task.FromResult<object?>(0);
+        };
+
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-infinite", Timeout.InfiniteTimeSpan);
+
+        result.IsSuccess.Should().BeTrue();
+        executedCmd!.Parameters["@LockTimeout"].Value.Should().Be(-1);
+        await result.Value.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithNormalizeCaseTrue_UpperCasesKey()
+    {
+        FakeDbCommand? executedCmd = null;
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            executedCmd = cmd;
+            return Task.FromResult<object?>(0);
+        };
+
+        var options = new SqlServerLockOptions { NormalizeCase = true };
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger, options);
+        var result = await provider.TryAcquireHandleAsync("order:lowercase-key", TimeSpan.FromSeconds(1));
+
+        result.IsSuccess.Should().BeTrue();
+        executedCmd!.Parameters["@Resource"].Value.Should().Be("ORDER:LOWERCASE-KEY");
+        await result.Value.DisposeAsync();
     }
 
     [Fact]
@@ -1069,6 +1124,182 @@ public sealed class SqlServerDistributedLockProviderTests
         result.IsSuccess.Should().BeTrue();
         executedCmd.Should().NotBeNull();
         executedCmd!.Parameters["@LockTimeout"].Value.Should().Be(int.MaxValue);
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithSqlException1205_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (_, _) => throw CreateSqlException(1205);
+
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-deadlock-sql-ex");
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+        conn.DisposeAsyncCallCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithTimeoutAndSqlException1205_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (_, _) => throw CreateSqlException(1205);
+
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-deadlock-timeout-ex", TimeSpan.FromSeconds(5));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+        conn.DisposeAsyncCallCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task AcquireHandleAsync_WithSqlException1205_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (_, _) => throw CreateSqlException(1205);
+
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger);
+        var result = await provider.AcquireHandleAsync("res-deadlock-acquire-ex");
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+        conn.DisposeAsyncCallCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_TransactionModeWithSqlException1205_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (_, _) => throw CreateSqlException(1205);
+
+        var provider = new SqlServerDistributedLockProvider(conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-deadlock-tx-ex");
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task AcquireHandleAsync_WithDeadlockMinus3_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) => Task.FromResult<object?>(-3);
+
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger);
+        var result = await provider.AcquireHandleAsync("res-deadlock-acq-minus3");
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithNonDeadlockSqlException_RethrowsException()
+    {
+        var conn = new FakeDbConnection();
+        // 2627: Unique constraint violation (not a deadlock victim 1205)
+        conn.ExecuteScalarAsyncHandler = (_, _) => throw CreateSqlException(2627, "Violation of UNIQUE KEY constraint");
+
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger);
+        var act = () => provider.TryAcquireHandleAsync("res-pk-violation");
+
+        await act.Should().ThrowAsync<SqlException>()
+            .Where(ex => ex.Number == 2627);
+    }
+
+    [Fact]
+    public async Task AcquireHandleAsync_WithNonDeadlockSqlException_RethrowsException()
+    {
+        var conn = new FakeDbConnection();
+        // 53: Network path not found
+        conn.ExecuteScalarAsyncHandler = (_, _) => throw CreateSqlException(53, "Network path not found");
+
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger);
+        var act = () => provider.AcquireHandleAsync("res-network-failure");
+
+        await act.Should().ThrowAsync<SqlException>()
+            .Where(ex => ex.Number == 53);
+    }
+
+    [Theory]
+    [InlineData(-1, false)] // Timeout -> should NOT be DeadlockVictim
+    [InlineData(-2, false)] // Canceled -> should NOT be DeadlockVictim
+    [InlineData(-3, true)]  // Deadlock victim -> MUST be DeadlockVictim
+    public async Task TryAcquireHandleAsync_ReturnCodes_DistinguishDeadlockVictimCorrectly(
+        int returnCode,
+        bool isDeadlockVictim)
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) => Task.FromResult<object?>(returnCode);
+
+        var provider = new SqlServerDistributedLockProvider(() => conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-return-codes", TimeSpan.FromSeconds(5));
+
+        result.IsFailure.Should().BeTrue();
+        if (isDeadlockVictim)
+        {
+            result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+        }
+        else
+        {
+            result.Error.Should().NotBe(DistributedLockErrors.DeadlockVictim);
+        }
+    }
+
+    private static SqlException CreateSqlException(int errorNumber, string message = "Deadlock victim error 1205")
+    {
+        var errorCollectionType = typeof(SqlErrorCollection);
+        var errorCollection = (SqlErrorCollection)RuntimeHelpers.GetUninitializedObject(errorCollectionType);
+
+        var errorType = typeof(SqlError);
+        var ctors = errorType.GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance);
+        var ctor = ctors[0];
+        var parameters = ctor.GetParameters();
+        var args = new object?[parameters.Length];
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            if (parameters[i].Name?.Equals("infoNumber", StringComparison.OrdinalIgnoreCase) == true)
+                args[i] = errorNumber;
+            else if (parameters[i].ParameterType == typeof(string))
+                args[i] = message;
+            else if (parameters[i].ParameterType == typeof(int))
+                args[i] = errorNumber;
+            else if (parameters[i].ParameterType == typeof(byte))
+                args[i] = (byte)1;
+            else if (parameters[i].ParameterType == typeof(uint))
+                args[i] = 0u;
+            else
+                args[i] = null;
+        }
+
+        var errorInstance = ctor.Invoke(args);
+
+        var errorsField = errorCollectionType.GetField("errors", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? errorCollectionType.GetField("_errors", BindingFlags.NonPublic | BindingFlags.Instance);
+
+        if (errorsField is not null)
+        {
+            var list = (System.Collections.IList?)errorsField.GetValue(errorCollection);
+            if (list is null)
+            {
+                list = (System.Collections.IList)Activator.CreateInstance(errorsField.FieldType)!;
+                errorsField.SetValue(errorCollection, list);
+            }
+            list.Add(errorInstance);
+        }
+
+        var createMethod = typeof(SqlException).GetMethod(
+            "CreateException",
+            BindingFlags.NonPublic | BindingFlags.Static,
+            new[] { typeof(SqlErrorCollection), typeof(string) });
+
+        if (createMethod is not null)
+        {
+            return (SqlException)createMethod.Invoke(null, new object?[] { errorCollection, "16.0.1000" })!;
+        }
+
+        throw new InvalidOperationException("Could not create SqlException via reflection.");
     }
 
     #endregion

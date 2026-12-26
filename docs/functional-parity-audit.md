@@ -1,6 +1,6 @@
 # Comprehensive Functional Parity Audit: EricksonLopez.DistributedLock
 
-> **Version**: 1.0.0 | **Ecosystem**: `EricksonLopez.*` | **Runtime**: .NET 8.0, 9.0, 10.0  
+> **Version**: 2.0.0 | **Ecosystem**: `EricksonLopez.*` | **Runtime**: .NET 10.0 LTS (`net10.0`)  
 > **Audited Packages**: `EricksonLopez.DistributedLock.Abstractions` and all dialect providers (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`, `Redis`)  
 > **Primary Benchmark Reference**: `DistributedLock` (`Medallion.Threading`) & `RedLock.net`
 
@@ -8,11 +8,11 @@
 
 ## 1. Executive Summary
 
-`EricksonLopez.DistributedLock` is an enterprise-grade distributed mutual exclusion library designed as foundational Tier 0 infrastructure for modern cloud-native .NET systems. Rather than relying on exceptions for control flow, it combines pure application contracts with Railway-Oriented Programming (`EricksonLopez.Result`) and high-performance database primitives.
+`EricksonLopez.DistributedLock` is a distributed mutual exclusion library designed as foundational Tier 0 infrastructure for .NET 10 systems. Rather than relying on exceptions for control flow, it combines pure application contracts with Railway-Oriented Programming (`EricksonLopez.Result`) and database-native primitives.
 
 ### Core Differentiators
 1. **Zero-Exception Flow Control**: Lock contention, timeouts, and cancellations return strongly typed `Result<IAsyncDisposable>` and `Result<IDistributedLockHandle>` structures, eliminating exception stack unwinding overhead.
-2. **Native AOT Compatibility**: 100% trimmable and Native AOT compatible with zero dynamic reflection in hot paths.
+2. **Native AOT & Trimming Compatibility**: `Abstractions` and all 6 ADO.NET providers (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`) are **Full AOT** with zero dynamic reflection in hot paths; `Redis` is **Partial AOT** (`StackExchange.Redis`), and `EricksonLopez.DistributedLock.AotSmokeTest` publishes with `PublishAot=true` using `<WarningsNotAsErrors>$(WarningsNotAsErrors);IL2104;IL3000;IL3053</WarningsNotAsErrors>`.
 3. **Multi-Dialect Storage Parity**: Native advisory and application lock implementations across PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite, and Redis.
 4. **Resilience & Observability**: Background keepalive heartbeats (`PeriodicTimer`), cooperative socket drop detection (`HandleLostToken`), and native OpenTelemetry BCL metrics (`System.Diagnostics.Metrics`).
 
@@ -25,14 +25,14 @@
 | **Non-blocking TryAcquire** | :white_check_mark: Yes | :white_check_mark: Yes | :white_check_mark: Yes | Full Parity |
 | **Timeout-based Polling** | :white_check_mark: Yes | :white_check_mark: Yes | :white_check_mark: Yes | Full Parity (with exponential backoff & randomized jitter) |
 | **Native Blocking Acquisition** | :white_check_mark: Yes | :x: No | :white_check_mark: Yes | Full Parity (via database-level blocking primitives) |
-| **Result Pattern Error Handling** | :x: No (Throws) | :x: No | :white_check_mark: Yes | **Superior** (Zero allocations on contention) |
-| **Native AOT Verified** | :warning: Partial | :x: No | :white_check_mark: Yes | **Superior** (Verified in CI via `AotSmokeTest`) |
+| **Result Pattern Error Handling** | :warning: Partial (`TryAcquireAsync` returns `null`; `AcquireAsync` throws `TimeoutException`) | :x: No (Boolean status property) | :white_check_mark: Yes | **Differentiated** (`Result<T>` discriminates `LockAlreadyHeld`, `Timeout`, `Canceled`, `DeadlockVictim`, `LockLost`) |
+| **Native AOT Verified** | :warning: Partial | :x: No | :white_check_mark: Yes (6 Relational); Partial (`Redis`) | **Differentiated** (Relational providers pure ADO.NET & verified via `AotSmokeTest`; `StackExchange.Redis` is Partial AOT) |
 | **Session-Level Locks** | :white_check_mark: Yes | :x: No | :white_check_mark: Yes | Full Parity |
 | **Transaction-Level Locks** | :white_check_mark: Yes | :x: No | :white_check_mark: Yes | Full Parity (`pg_try_advisory_xact_lock`, `sp_getapplock`) |
 | **Connection Keepalive** | :white_check_mark: Yes | :x: No | :white_check_mark: Yes | Full Parity (via `PeriodicTimer` heartbeat) |
 | **Handle Lost Token** | :white_check_mark: Yes | :x: No | :white_check_mark: Yes | Full Parity (cooperative cancellation token) |
 | **OpenTelemetry Metrics** | :x: No | :x: No | :white_check_mark: Yes | **Superior** (`distributed_lock.acquisitions`, durations) |
-| **Declarative Mediator Pipeline** | :x: No | :x: No | :white_check_mark: Yes | **Superior** (`[DistributedLock]` attribute) |
+| **Declarative Lock Metadata** | :x: No | :x: No | :warning: Metadata Only (`[DistributedLock]`) | **Contract Only** (`DistributedLockAttribute` metadata in `Abstractions`; Mediator pipeline behavior implemented by consumer — see `ADR-005` & Showcase `Recipe09`) |
 | **Multi-Dialect Providers** | :white_check_mark: Yes | :x: No (Redis only) | :white_check_mark: Yes | Full Parity (7 distinct database engines) |
 
 ---

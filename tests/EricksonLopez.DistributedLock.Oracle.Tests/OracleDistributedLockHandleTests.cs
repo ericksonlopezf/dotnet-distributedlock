@@ -65,7 +65,7 @@ public sealed class OracleDistributedLockHandleTests
     }
 
     [Fact]
-    public async Task Properties_ReturnExpectedValues()
+    public async Task Properties_DefaultScenario_ReturnExpectedValues()
     {
         var conn = new FakeDbConnection();
         var expectedHash = BitConverter.ToInt64(SHA256.HashData(Encoding.UTF8.GetBytes("ora-invoice-99")), 0);
@@ -113,11 +113,13 @@ public sealed class OracleDistributedLockHandleTests
         var conn = new FakeDbConnection();
         var queryCount = 0;
         string? commandText = null;
+        var pingTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         conn.ExecuteScalarHandler = cmd =>
         {
             Interlocked.Increment(ref queryCount);
             commandText = cmd.CommandText;
+            pingTcs.TrySetResult();
             return 1;
         };
 
@@ -128,7 +130,7 @@ public sealed class OracleDistributedLockHandleTests
             NullLogger.Instance,
             keepaliveCadence: TimeSpan.FromMilliseconds(20));
 
-        await Task.Delay(80);
+        await pingTcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         queryCount.Should().BeGreaterThan(0);
         commandText.Should().Be("SELECT 1 FROM DUAL");
@@ -139,11 +141,14 @@ public sealed class OracleDistributedLockHandleTests
     public async Task Keepalive_WhenDisposed_DoesNotExecuteQuery()
     {
         var conn = new FakeDbConnection();
-        var queryCount = 0;
+        var queryExecuted = false;
 
-        conn.ExecuteScalarHandler = _ =>
+        conn.ExecuteScalarHandler = cmd =>
         {
-            Interlocked.Increment(ref queryCount);
+            if (cmd.CommandText == "SELECT 1 FROM DUAL")
+            {
+                queryExecuted = true;
+            }
             return 1;
         };
 
@@ -152,14 +157,12 @@ public sealed class OracleDistributedLockHandleTests
             "ora-handle-1",
             "res-keepalive-disposed",
             NullLogger.Instance,
-            keepaliveCadence: TimeSpan.FromMilliseconds(20));
+            keepaliveCadence: TimeSpan.FromSeconds(5));
 
         await handle.DisposeAsync();
+        await Task.Delay(80);
 
-        var method = typeof(OracleDistributedLockHandle).GetMethod("ExecuteKeepalive", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        method!.Invoke(handle, new object?[] { null });
-
-        queryCount.Should().Be(0);
+        queryExecuted.Should().BeFalse();
     }
 
     [Fact]
@@ -182,7 +185,7 @@ public sealed class OracleDistributedLockHandleTests
     }
 
     [Fact]
-    public async Task DisposeAsync_ReleasesLockAndDisposesConnection()
+    public async Task DisposeAsync_DefaultScenario_ReleasesLockAndDisposesConnection()
     {
         var conn = new FakeDbConnection();
         FakeDbCommand? executedCmd = null;
@@ -261,7 +264,7 @@ public sealed class OracleDistributedLockHandleTests
     }
 
     [Fact]
-    public async Task DisposeAsync_DisposesHandleLostCancellationTokenSource()
+    public async Task DisposeAsync_DoesNotDisposeHandleLostCancellationTokenSource_ToPreventObjectDisposedException()
     {
         var conn = new FakeDbConnection();
         var handle = new OracleDistributedLockHandle(
@@ -274,6 +277,37 @@ public sealed class OracleDistributedLockHandleTests
         await handle.DisposeAsync();
 
         var act = () => token.WaitHandle;
-        act.Should().Throw<ObjectDisposedException>();
+        act.Should().NotThrow<ObjectDisposedException>();
+        token.WaitHandle.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task DisposeAsync_WhenReleaseReturnsNonZero_HandlesErrorCodeAndDisposesConnection()
+    {
+        var conn = new FakeDbConnection();
+        FakeDbCommand? executedCmd = null;
+
+        conn.ExecuteNonQueryAsyncHandler = (cmd, _) =>
+        {
+            executedCmd = cmd;
+            if (cmd.Parameters.Contains("Result"))
+            {
+                cmd.Parameters["Result"].Value = 4; // 4 = does not own lock
+            }
+            return Task.FromResult(1);
+        };
+
+        var handle = new OracleDistributedLockHandle(
+            conn,
+            "ora-handle-nonzero",
+            "res-nonzero",
+            NullLogger.Instance);
+
+        var act = () => handle.DisposeAsync().AsTask();
+        await act.Should().NotThrowAsync();
+
+        executedCmd.Should().NotBeNull();
+        executedCmd!.Parameters.Contains("Result").Should().BeTrue();
+        conn.DisposeAsyncCallCount.Should().Be(1);
     }
 }

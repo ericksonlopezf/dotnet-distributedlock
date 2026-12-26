@@ -8,10 +8,6 @@ using EricksonLopez.Result;
 
 namespace EricksonLopez.DistributedLock.Showcase.Infrastructure;
 
-/// <summary>
-/// A high-performance in-memory reference implementation of <see cref="IDistributedLockProvider"/>.
-/// Demonstrates custom provider implementation with monotonically increasing fencing tokens.
-/// </summary>
 public sealed class InMemoryDistributedLockProvider : IDistributedLockProvider
 {
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Semaphores = new(StringComparer.Ordinal);
@@ -156,7 +152,7 @@ public sealed class InMemoryDistributedLockProvider : IDistributedLockProvider
             ResourceId = resourceId;
             _semaphore = semaphore;
             FencingToken = fencingToken;
-            LockId = HashCode.Combine(resourceId, fencingToken);
+            LockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
         }
 
         public string ResourceId { get; }

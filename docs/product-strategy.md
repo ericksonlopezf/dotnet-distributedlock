@@ -1,6 +1,6 @@
 # Product Strategy: EricksonLopez.DistributedLock
 
-> **Version**: 1.0.0 | **Ecosystem**: `EricksonLopez.*` | **Runtime**: .NET 8.0, 9.0, 10.0  
+> **Version**: 2.0.0 (Candidate) | **Ecosystem**: `EricksonLopez.*` | **Runtime**: .NET 10.0 LTS (`net10.0`)  
 > **Document Status**: Approved Strategy | **Target Audience**: Architects, Core Engineering, Ecosystem Integrators
 
 ---
@@ -18,9 +18,9 @@ By eliminating external coordination clusters (such as Consul or ZooKeeper) and 
 ## 2. Market Positioning & Competitive Advantages
 
 ### 1. Modern C# / .NET 10 Alignment
-While legacy libraries were architected around .NET Framework 4.5 and throw exceptions upon lock contention, `EricksonLopez.DistributedLock` is built from the ground up for modern .NET (8, 9, 10):
+While legacy libraries were architected around .NET Framework 4.5 and throw exceptions upon lock contention, `EricksonLopez.DistributedLock` is built from the ground up for modern .NET 10 LTS (`net10.0`):
 - **Railway-Oriented Programming (`Result<T>`)**: Avoids costly thread suspension and stack traces during expected contention scenarios.
-- **Native AOT & Trimming**: 100% compatible with containerized microservices and serverless workloads.
+- **Native AOT & Trimming**: **Full AOT** across `Abstractions` and all 6 relational providers (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`); **Partial AOT** on `Redis` (`StackExchange.Redis`). Validated via `EricksonLopez.DistributedLock.AotSmokeTest` (`PublishAot=true` with `<WarningsNotAsErrors>$(WarningsNotAsErrors);IL2104;IL3000;IL3053</WarningsNotAsErrors>`).
 - **`IAsyncDisposable` & `ValueTask`**: Zero allocation during resource release.
 
 ### 2. Multi-Dialect Parity
@@ -37,25 +37,8 @@ Out-of-the-box OpenTelemetry instrumentation (`System.Diagnostics.Metrics.Meter`
 
 ---
 
-## 3. Product Roadmap
-
-### Phase 1: Core Multi-Dialect Ecosystem (Current — v1.0.0)
-- Full support for all 7 dialect providers.
-- Strict 1:1 test symmetry across unit, integration, and architecture tests.
-- Native AOT validation via `AotSmokeTest`.
-
-### Phase 2: Enhanced OpenTelemetry & Resiliency (v1.1.0)
-- Expand OpenTelemetry metrics across all remaining dialect providers.
-- Configurable circuit breakers for connection degradation.
-
-### Phase 3: High-Scale Optimizations (v2.0.0)
-- Adaptive polling intervals with predictive lock duration modeling.
-- Tier 1 orchestration extensions for complex multi-resource lock ordering.
-
----
-
-## 4. Architectural Boundaries
+## 3. Architectural Boundaries
 
 - **No Business Logic**: `DistributedLock` remains purely an infrastructure-level mutual exclusion primitive.
 - **No Direct Persistence Coupling**: Abstractions remain 100% pure without referencing specific database drivers.
-- **Clean Architecture Integration**: Idiomatic integration with `EricksonLopez.Transaction` and `EricksonLopez.Mediator` via declarative attributes.
+- **Clean Architecture Integration**: Idiomatic integration with `EricksonLopez.Transaction` and `EricksonLopez.Mediator` via explicit `IDistributedLockProvider` injection in handlers and transactional workflows.

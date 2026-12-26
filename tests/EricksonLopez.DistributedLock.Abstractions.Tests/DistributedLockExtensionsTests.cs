@@ -122,7 +122,7 @@ public sealed class DistributedLockExtensionsTests
     }
 
     [Fact]
-    public async Task ExecuteWithLockAsync_Generic_ReturnsValueAndDisposesHandle_WhenLockAcquired()
+    public async Task ExecuteWithLockAsync_GenericReturnsValueAndDisposesHandle_WhenLockAcquired()
     {
         var provider = new StubLockProvider();
 
@@ -155,7 +155,7 @@ public sealed class DistributedLockExtensionsTests
     }
 
     [Fact]
-    public async Task ExecuteWithLockAsync_LinksHandleLostTokenToActionToken()
+    public async Task ExecuteWithLockAsync_DefaultScenario_LinksHandleLostTokenToActionToken()
     {
         var provider = new StubLockProvider();
         var tcs = new TaskCompletionSource<bool>();
@@ -196,7 +196,7 @@ public sealed class DistributedLockExtensionsTests
     }
 
     [Fact]
-    public async Task ExecuteWithLockAsync_WithTimeout_ExecutesActionAndDisposesHandle_WhenLockAcquired()
+    public async Task ExecuteWithLockAsync_WithTimeoutExecutesActionAndDisposesHandle_WhenLockAcquired()
     {
         var provider = new StubLockProvider();
         var executed = false;
@@ -213,7 +213,7 @@ public sealed class DistributedLockExtensionsTests
     }
 
     [Fact]
-    public async Task ExecuteWithLockAsync_WithTimeout_ReturnsFailure_WhenLockNotAcquired()
+    public async Task ExecuteWithLockAsync_WithTimeoutReturnsFailure_WhenLockNotAcquired()
     {
         var provider = new StubLockProvider { ShouldAcquire = false };
         var executed = false;
@@ -230,7 +230,7 @@ public sealed class DistributedLockExtensionsTests
     }
 
     [Fact]
-    public async Task ExecuteWithLockAsync_WithTimeout_Generic_ReturnsValueAndDisposesHandle_WhenLockAcquired()
+    public async Task ExecuteWithLockAsync_WithTimeoutGenericReturnsValueAndDisposesHandle_WhenLockAcquired()
     {
         var provider = new StubLockProvider();
 
@@ -245,7 +245,7 @@ public sealed class DistributedLockExtensionsTests
     }
 
     [Fact]
-    public async Task ExecuteWithLockAsync_WithTimeout_Generic_ReturnsFailure_WhenLockNotAcquired()
+    public async Task ExecuteWithLockAsync_WithTimeoutGenericReturnsFailure_WhenLockNotAcquired()
     {
         var provider = new StubLockProvider { ShouldAcquire = false };
 
@@ -253,6 +253,42 @@ public sealed class DistributedLockExtensionsTests
         {
             return Task.FromResult("ok");
         });
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.LockAlreadyHeld);
+    }
+
+    [Fact]
+    public async Task AcquireAllAsync_ThrowsArgumentException_WhenResourceIdsIsEmpty()
+    {
+        var provider = new StubLockProvider();
+        var act = () => provider.AcquireAllAsync([]);
+        await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task AcquireAllAsync_AcquiresInCanonicalOrder_AndCreatesCompositeHandle()
+    {
+        var provider = new StubLockProvider();
+        var resources = new[] { "resource-z", "resource-a", "resource-m" };
+
+        var result = await provider.AcquireAllAsync(resources);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.ResourceId.Should().Be("resource-a+resource-m+resource-z");
+        result.Value.LockId.Should().NotBe(0);
+
+        await result.Value.DisposeAsync();
+        provider.Handle.IsDisposed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AcquireAllAsync_RollsBackAcquiredHandles_WhenSubsequentAcquisitionFails()
+    {
+        var provider = new StubLockProvider { ShouldAcquire = false };
+        var resources = new[] { "res-1", "res-2" };
+
+        var result = await provider.AcquireAllAsync(resources);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Should().Be(DistributedLockErrors.LockAlreadyHeld);

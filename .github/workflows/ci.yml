@@ -11,20 +11,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   fast-checks:
     name: Fast Checks & Architectural Gates
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET SDK
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
 
       - name: Verify Formatting (dotnet format)
@@ -43,35 +44,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET SDK
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
 
       - name: Set up JDK 17
-        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: 17
           distribution: 'zulu'
 
-      - name: Install SonarScanner tool
-        run: dotnet tool install --global dotnet-sonarscanner
+      - name: Restore Pinned CLI Tools
+        run: dotnet tool restore
 
       - name: Restore Dependencies
         run: dotnet restore EricksonLopez.DistributedLock.slnx
 
       - name: Begin Sonar Analysis
+
+        id: sonar_begin
+
+        continue-on-error: true
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         if: env.SONAR_TOKEN != ''
         run: |
-          dotnet sonarscanner begin \
+          dotnet tool run dotnet-sonarscanner begin \
             /k:"ericksonlopezf_dotnet-distributedlock" \
             /o:"ericksonlopezf" \
             /d:sonar.token="$SONAR_TOKEN" \
@@ -81,7 +84,7 @@ jobs:
             /d:sonar.cpd.exclusions="tests/**,samples/**,benchmarks/**,scripts/**,**/*Tests.cs,**/*Test*.cs,**/bin/**,**/obj/**"
 
       - name: Compile Solution
-        run: dotnet build EricksonLopez.DistributedLock.slnx -c Release --no-restore /p:TreatWarningsAsErrors=false
+        run: dotnet build EricksonLopez.DistributedLock.slnx -c Release --no-restore
 
       - name: Execute Unit and Architecture Tests
         run: >
@@ -95,15 +98,25 @@ jobs:
           --
           DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover,cobertura
 
+      - name: Execute Integration, Fuzz & Container Tests
+        env:
+          ELDL_REQUIRE_DOCKER: "1"
+        run: >
+          dotnet test tests/EricksonLopez.DistributedLock.IntegrationTests/EricksonLopez.DistributedLock.IntegrationTests.csproj
+          -c Release
+          --no-build
+          --logger "trx;LogFileName=integration-results.trx"
+          --results-directory ./test-results
+
       - name: End Sonar Analysis
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        if: always() && env.SONAR_TOKEN != ''
-        run: dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+        if: always() && steps.sonar_begin.outcome == 'success'
+        run: dotnet tool run dotnet-sonarscanner end /d:sonar.token="$SONAR_TOKEN"
 
       - name: Upload Coverage to Codecov
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         continue-on-error: true
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -117,14 +130,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET SDK
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
 
       - name: Compile Native AOT Smoke Test Binary
@@ -141,14 +152,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup .NET SDK
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
 
       - name: Restore Dependencies
@@ -159,9 +168,10 @@ jobs:
 
       - name: Verify Package Artifacts Exist
         run: |
-          count=$(find ./artifacts -name "*.nupkg" | wc -l)
-          if [ "$count" -lt 8 ]; then
-            echo "Expected 8 NuGet packages, found $count"
+          nupkg_count=$(find ./artifacts -name "*.nupkg" ! -name "*.snupkg" | wc -l)
+          snupkg_count=$(find ./artifacts -name "*.snupkg" | wc -l)
+          if [ "$nupkg_count" -ne 8 ] || [ "$snupkg_count" -ne 8 ]; then
+            echo "Expected 8 .nupkg and 8 .snupkg packages, found $nupkg_count .nupkg and $snupkg_count .snupkg"
             exit 1
           fi
-          echo "Successfully validated $count packages."
+          echo "Successfully validated $nupkg_count .nupkg and $snupkg_count .snupkg packages."

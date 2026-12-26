@@ -6,7 +6,7 @@
     <RootNamespace>EricksonLopez.DistributedLock.Sqlite</RootNamespace>
     <PackageId>EricksonLopez.DistributedLock.Sqlite</PackageId>
     <Description>SQLite lock provider implementing IDistributedLockProvider for the EricksonLopez platform using database-enforced concurrency locks via Microsoft.Data.Sqlite. Features 100% Native AOT compatibility, zero-allocation error handling, and OpenTelemetry instrumentation.</Description>
-    <PackageTags>$(CommonPackageTags);sqlite;sqlite3;cross-process;opentelemetry</PackageTags>
+    <PackageTags>$(CommonPackageTags);distributed-lock;sqlite;embedded-database;cross-process;concurrency</PackageTags>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
 
@@ -19,6 +19,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EricksonLopez.DistributedLock.Abstractions\EricksonLopez.DistributedLock.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\docs\nuget\readme-sqlite.md" Pack="true" PackagePath="README.md" />
   </ItemGroup>
 
 </Project>

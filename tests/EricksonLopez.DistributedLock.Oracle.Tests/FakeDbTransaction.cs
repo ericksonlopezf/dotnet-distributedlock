@@ -12,18 +12,28 @@ namespace EricksonLopez.DistributedLock.Oracle.Tests;
 
 public sealed class FakeDbTransaction : DbTransaction
 {
-    private readonly DbConnection _connection;
+    private DbConnection? _connection;
 
-    public FakeDbTransaction(DbConnection connection, IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
+    public FakeDbTransaction(DbConnection? connection, IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
     {
         _connection = connection;
         IsolationLevel = isolationLevel;
     }
 
+    public bool IsCompleted { get; private set; }
     public override IsolationLevel IsolationLevel { get; }
-    protected override DbConnection DbConnection => _connection;
+    protected override DbConnection? DbConnection => _connection;
 
-    public override void Commit() { }
-    public override void Rollback() { }
+    public override void Commit()
+    {
+        IsCompleted = true;
+        _connection = null;
+    }
+
+    public override void Rollback()
+    {
+        IsCompleted = true;
+        _connection = null;
+    }
 }
 

@@ -23,6 +23,7 @@ public sealed class FakeDbConnection : DbConnection
     public int OpenAsyncCallCount { get; private set; }
     public int DisposeAsyncCallCount { get; private set; }
     public List<FakeDbCommand> CommandsCreated { get; } = new();
+    public List<FakeDbTransaction> TransactionsCreated { get; } = new();
 
     public Func<FakeDbCommand, CancellationToken, Task<int>>? ExecuteNonQueryAsyncHandler { get; set; }
     public Func<FakeDbCommand, CancellationToken, Task<object?>>? ExecuteScalarAsyncHandler { get; set; }
@@ -51,11 +52,20 @@ public sealed class FakeDbConnection : DbConnection
         return ValueTask.CompletedTask;
     }
 
-    protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
-        new FakeDbTransaction(this, isolationLevel);
+    protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
+    {
+        var tx = new FakeDbTransaction(this, isolationLevel);
+        TransactionsCreated.Add(tx);
+        return tx;
+    }
 
     protected override DbCommand CreateDbCommand()
     {
+        if (CommandsCreated.Count >= 150)
+        {
+            throw new InvalidOperationException("FakeDbConnection command limit reached (possible infinite loop).");
+        }
+
         var cmd = new FakeDbCommand
         {
             ExecuteNonQueryAsyncHandler = ExecuteNonQueryAsyncHandler,

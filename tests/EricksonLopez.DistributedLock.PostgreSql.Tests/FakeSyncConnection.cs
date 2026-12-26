@@ -31,6 +31,11 @@ public sealed class FakeSyncConnection : IDbConnection
 
     public IDbCommand CreateCommand()
     {
+        if (CommandsCreated.Count >= 5000)
+        {
+            throw new InvalidOperationException("FakeSyncConnection command limit reached (possible infinite loop).");
+        }
+
         var cmd = new FakeSyncCommand
         {
             Connection = this,

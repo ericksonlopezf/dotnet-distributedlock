@@ -20,6 +20,7 @@ public sealed class FakeSyncConnection : IDbConnection
     public Func<FakeSyncCommand, object?>? ExecuteScalarHandler { get; set; }
     public Func<FakeSyncCommand, int>? ExecuteNonQueryHandler { get; set; }
     public List<FakeSyncCommand> CommandsCreated { get; } = new();
+    public Func<IDbCommand>? CustomCommandFactory { get; set; }
 
     public IDbTransaction BeginTransaction() => new FakeSyncTransaction(this);
     public IDbTransaction BeginTransaction(IsolationLevel il) => new FakeSyncTransaction(this, il);
@@ -30,6 +31,16 @@ public sealed class FakeSyncConnection : IDbConnection
 
     public IDbCommand CreateCommand()
     {
+        if (CommandsCreated.Count >= 100)
+        {
+            throw new InvalidOperationException("FakeSyncConnection command limit reached (possible infinite loop).");
+        }
+
+        if (CustomCommandFactory is not null)
+        {
+            return CustomCommandFactory();
+        }
+
         var cmd = new FakeSyncCommand
         {
             Connection = this,

@@ -53,7 +53,7 @@ public sealed class PostgresAdvisoryLockHandleTests
     }
 
     [Fact]
-    public void Properties_ReturnAssignedValues()
+    public void Properties_DefaultScenario_ReturnAssignedValues()
     {
         using var connection = new FakeDbConnection();
         var handle = new PostgresAdvisoryLockHandle(
@@ -75,14 +75,14 @@ public sealed class PostgresAdvisoryLockHandleTests
         var executedSql = string.Empty;
         long capturedLockId = 0;
 
-        connection.ExecuteNonQueryAsyncHandler = (cmd, ct) =>
+        connection.ExecuteScalarAsyncHandler = (cmd, ct) =>
         {
             executedSql = cmd.CommandText;
             if (cmd.Parameters.Contains("@LockId"))
             {
                 capturedLockId = (long)cmd.Parameters["@LockId"].Value!;
             }
-            return Task.FromResult(1);
+            return Task.FromResult<object?>(true);
         };
 
         var handle = new PostgresAdvisoryLockHandle(

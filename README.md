@@ -1,20 +1,20 @@
 # EricksonLopez.DistributedLock
 
-High-performance, struct-based, enterprise-grade Distributed Locking and Mutual Exclusion ecosystem for modern .NET.
+Struct-based Distributed Locking and Mutual Exclusion library for .NET 10.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ericksonlopezf/dotnet-distributedlock/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/ericksonlopezf/dotnet-distributedlock/actions)
 [![Coverage](https://img.shields.io/codecov/c/github/ericksonlopezf/dotnet-distributedlock?style=for-the-badge&logo=codecov&logoColor=white)](https://codecov.io/gh/ericksonlopezf/dotnet-distributedlock)
 [![Quality Gate](https://img.shields.io/sonar/quality_gate/ericksonlopezf_dotnet-distributedlock?server=https%3A%2F%2Fsonarcloud.io&style=for-the-badge&logo=sonarcloud&logoColor=white)](https://sonarcloud.io/summary/new_code?id=ericksonlopezf_dotnet-distributedlock)
-[![Mutation Score](https://img.shields.io/badge/Mutation_Score-%E2%89%A595%25-brightgreen?style=for-the-badge&logo=stryker&logoColor=white)](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/testing-roadmap.md)
+[![Mutation Score](https://img.shields.io/badge/Mutation_Score-%E2%89%A595%25-brightgreen?style=for-the-badge&logo=stryker&logoColor=white)](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/ci-cd-and-quality.md)
 [![NuGet](https://img.shields.io/nuget/v/EricksonLopez.DistributedLock.Abstractions?style=for-the-badge&logo=nuget&logoColor=white&color=512BD4)](https://www.nuget.org/packages/EricksonLopez.DistributedLock.Abstractions)
 [![NuGet Downloads](https://img.shields.io/nuget/dt/EricksonLopez.DistributedLock.Abstractions?style=for-the-badge&logo=nuget&logoColor=white&color=004880)](https://www.nuget.org/packages/EricksonLopez.DistributedLock.Abstractions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/LICENSE)
-[![.NET](https://img.shields.io/badge/.NET_8_%7C_9_%7C_10-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com)
+[![.NET](https://img.shields.io/badge/.NET_10_LTS-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com)
 [![NativeAOT](https://img.shields.io/badge/NativeAOT-Compatible-brightgreen?style=for-the-badge)](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot)
 
 ---
 
-**EricksonLopez.DistributedLock** is a high-performance, Tier 0 distributed mutual exclusion and cluster coordination ecosystem for `.NET 8`, `.NET 9`, and `.NET 10`. Engineered for high-scale microservices, modular monoliths, and distributed background workers, it provides exact-once execution guarantees across distributed nodes without introducing runtime exceptions. By combining pure application abstractions with high-throughput native storage primitives—including PostgreSQL Advisory Locks, Microsoft SQL Server Application Locks, MySQL/MariaDB User Locks, Oracle Database Locks, SQLite coordination tables, and Redis mutexes—it eliminates background job overlapping, race conditions, control-flow exception overhead, and heavy external coordination clusters (such as dedicated Consul or ZooKeeper infrastructure).
+**EricksonLopez.DistributedLock** is a high-performance, Tier 0 distributed mutual exclusion and cluster coordination ecosystem for `.NET 10 LTS` (`net10.0`). Engineered for high-scale microservices, modular monoliths, and distributed background workers, it coordinates mutual exclusion across distributed nodes without throwing exceptions for normal contention, timeout, or cancellation control flow (unhandled infrastructure/driver outages and invalid arguments still throw explicitly). By combining pure application abstractions with high-throughput native storage primitives—including PostgreSQL Advisory Locks, Microsoft SQL Server Application Locks, MySQL/MariaDB User Locks, Oracle Database Locks, SQLite coordination tables, and Redis mutexes—it eliminates background job overlapping, race conditions, control-flow exception overhead, and heavy external coordination clusters (such as dedicated Consul or ZooKeeper infrastructure).
 
 ---
 
@@ -24,7 +24,7 @@ High-performance, struct-based, enterprise-grade Distributed Locking and Mutual 
 - [Key Features](#-key-features)
 - [Ecosystem](#-ecosystem)
 - [Documentation](#-documentation)
-  - [Step-by-Step Interactive Showcase (Levels 00 to 10)](#-step-by-step-interactive-showcase-levels-00-to-10)
+  - [Step-by-Step Interactive Showcase (Samples: Levels 00 to 11)](#-step-by-step-interactive-showcase-samples-levels-00-to-11)
   - [Production Cookbook Recipes (01 to 12)](#-production-cookbook-recipes-01-to-12)
   - [Technical Reference & Architecture Guides](#-technical-reference--architecture-guides)
   - [Architectural Decision Records (ADRs)](#-architectural-decision-records-adrs)
@@ -70,14 +70,14 @@ In distributed cloud environments, multiple worker replicas, serverless containe
 ## ⚡ Key Features
 
 - 🎯 **Tier 0 Decoupled Contract**: Pure, lightweight `IDistributedLockProvider` and `IDistributedLockHandle` contracts in `EricksonLopez.DistributedLock.Abstractions` with zero concrete database driver dependencies.
-- ⚡ **Railway-Oriented Result Pattern**: Strongly typed `DistributedLockErrors` (`LockAlreadyHeld`, `Timeout`, `LockLost`, `Canceled`) enabling explicit, structured error handling without throwing runtime exceptions.
+- ⚡ **Railway-Oriented Result Pattern**: Strongly typed `DistributedLockErrors` (`LockAlreadyHeld`, `Timeout`, `LockLost`, `Canceled`, `DeadlockVictim`) enabling explicit, structured error handling for expected distributed coordination outcomes without control-flow exceptions.
 - 🌐 **Comprehensive Multi-Dialect Parity**: First-class support for PostgreSQL, Microsoft SQL Server, MySQL, MariaDB, Oracle Database, SQLite, and Redis.
 - ⏱️ **Dual Acquisition Modes & Jittered Backoff**: Immediate non-blocking checks (`TryAcquireAsync`), configurable polling with exponential backoff and randomized jitter, and native database-level blocking primitives (`AcquireAsync`).
 - 🔒 **Session & Transaction Locking Scopes**: Dedicated connection-isolated session locks for background jobs, and transaction-bound locks (`pg_advisory_xact_lock`, `sp_getapplock`) that automatically release on transaction commit or rollback.
 - 💓 **Active Keepalive & Socket Drop Detection**: Heartbeat liveness monitoring (`PeriodicTimer`) pinging the underlying connection and aborting critical sections via `HandleLostToken` upon network partitions.
 - 📊 **Native OpenTelemetry Instrumentation**: Native, zero-allocation diagnostic instruments via `System.Diagnostics.Metrics` (`MeterName: EricksonLopez.DistributedLock`) tracking acquisition counters, wait durations, hold latencies, and lost lock incidents.
 - 🚀 **Native AOT & Trimming Compliant**: All relational providers (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`) are 100% Native AOT and trimming compliant — pure ADO.NET with zero runtime reflection and zero dynamic IL emission, fully verified via automated Native AOT smoke testing in CI. The `Redis` provider is **Partial AOT** due to `StackExchange.Redis` internals.
-- 🏷️ **Declarative `[DistributedLock]` Attribute**: Seamless metadata annotation for MediatR and `EricksonLopez.Mediator` command pipelines to serialize aggregate root commands declaratively.
+- 🏷️ **Declarative `[DistributedLock]` Attribute**: Ships the metadata `[DistributedLock]` (`DistributedLockAttribute`) contract in `Abstractions` for consumers or `EricksonLopez.Mediator` pipeline behaviors (`IPipelineBehavior`) to implement key resolution and serialization declaratively (see Showcase `Recipe09` / Level 10).
 
 ---
 
@@ -100,33 +100,35 @@ The `EricksonLopez.DistributedLock` ecosystem provides modular, single-responsib
 
 ## 📚 Documentation
 
-> 🌐 **Official Documentation Hub:** [https://github.com/ericksonlopezf/dotnet-distributedlock/tree/main/docs](https://github.com/ericksonlopezf/dotnet-distributedlock/tree/main/docs)
+> 🌐 **Official Portal & Landing:** [`https://ericksonlopez.dev/libraries/distributedlock/`](https://ericksonlopez.dev/libraries/distributedlock/) · [Conceptual Guides](https://ericksonlopez.dev/docs/distributedlock/) · [API Reference](https://ericksonlopez.dev/api-reference/distributedlock/)  
+> 📂 **GitHub Documentation Hub:** [https://github.com/ericksonlopezf/dotnet-distributedlock/tree/main/docs](https://github.com/ericksonlopezf/dotnet-distributedlock/tree/main/docs)
 
-### 🎓 Step-by-Step Interactive Showcase (Levels 00 to 10)
+### 🎓 Step-by-Step Interactive Showcase (Samples: Levels 00 to 11)
 
-The repository includes a comprehensive, executable **Showcase application** located at [`samples/EricksonLopez.DistributedLock.Showcase`](https://github.com/ericksonlopezf/dotnet-distributedlock/tree/main/samples/EricksonLopez.DistributedLock.Showcase). It acts as the living, executable reference architecture across 11 progressive curriculum levels:
+The repository includes an executable **Showcase application** located at [`samples/EricksonLopez.DistributedLock.Showcase`](https://github.com/ericksonlopezf/dotnet-distributedlock/tree/main/samples/EricksonLopez.DistributedLock.Showcase) (with guide in [`docs/showcase.md`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/showcase.md); `docs/showcase/` hosts `api-inventory.md` and `functional-map.md` with `0` `level-*.md` files, while the 12 progressive curriculum levels live in `samples/`):
 
 | Level | Topic | Source File | Core Architectural Concepts Demonstrated |
 |:---:|---|---|---|
-| [**Level 00**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level00_Conceptual.cs) | **Conceptual Foundations** | [`Level00_Conceptual.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level00_Conceptual.cs) | Cluster concurrency anomalies, why `lock` / `Monitor` fails across processes, relational advisory locks vs. Redis TTL leases. |
-| [**Level 01**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level01_QuickStart.cs) | **Quick Start & DI** | [`Level01_QuickStart.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level01_QuickStart.cs) | Service collection registration (`AddSqliteDistributedLock`), `TryAcquireAsync`, deterministic `await using` scope release. |
-| [**Level 02**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level02_FullConfiguration.cs) | **Full Configuration** | [`Level02_FullConfiguration.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level02_FullConfiguration.cs) | All dialect options (`PostgresLockOptions`, `SqlServerLockOptions`, `MySqlLockOptions`, `MariaDbLockOptions`, `OracleLockOptions`, `SqliteLockOptions`, `RedisLockOptions`), backoff jitter, and overloads. |
-| [**Level 03**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level03_RealWorldUseCases.cs) | **Real-World Use Cases** | [`Level03_RealWorldUseCases.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level03_RealWorldUseCases.cs) | Double-spending prevention in banking ledger systems and strict webhook deduplication using `ExecuteWithLockAsync<T>`. |
-| [**Level 04**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level04_TransactionalIntegration.cs) | **Transactional Integration** | [`Level04_TransactionalIntegration.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level04_TransactionalIntegration.cs) | ADO.NET `IDbTransaction` scoped locking (`TryAcquireInTransactionAsync`), PgBouncer transaction-pooling safety, automatic release on commit/rollback. |
-| [**Level 05**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level05_ConcurrentProcessing.cs) | **High Concurrency Contention** | [`Level05_ConcurrentProcessing.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level05_ConcurrentProcessing.cs) | 10 concurrent tasks competing for a single lock key, bounded timeouts, jittered backoff, and strict mutual exclusion verification. |
-| [**Level 06**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level06_ErrorHandling.cs) | **Railway Error Handling** | [`Level06_ErrorHandling.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level06_ErrorHandling.cs) | Exhaustive classification of `DistributedLockErrors` (`LockAlreadyHeld`, `Timeout`, `Canceled`, `LockLost`) using `Result<T>` without runtime exceptions. |
-| [**Level 07**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level07_HandleLostToken.cs) | **Socket Severance Detection** | [`Level07_HandleLostToken.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level07_HandleLostToken.cs) | Long-running worker cooperative abort using `IDistributedLockHandle.HandleLostToken` during simulated TCP connection termination. |
-| [**Level 08**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level08_FencingTokensAndCustomization.cs) | **Fencing & Decoration** | [`Level08_FencingTokensAndCustomization.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level08_FencingTokensAndCustomization.cs) | Kleppmann fencing tokens (`IDistributedLockHandle.FencingToken`) protecting shared storage against GC pauses, and decorator pattern extension. |
-| [**Level 09**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level09_MultiEngineShowcase.cs) | **Multi-Engine Dialect Matrix** | [`Level09_MultiEngineShowcase.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level09_MultiEngineShowcase.cs) | Total API parity: Demonstrates consuming `IDistributedLockProvider` identically across PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite, and Redis. |
-| [**Level 10**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level10_EnterpriseArchitecture.cs) | **Enterprise Clean Architecture** | [`Level10_EnterpriseArchitecture.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Scenarios/Level10_EnterpriseArchitecture.cs) | Inspecting `[DistributedLock]` metadata inside MediatR / CQRS pipeline behaviors for zero-boilerplate command synchronization. |
+| [**Level 00**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level00_Conceptual.cs) | **Conceptual Foundations** | [`Level00_Conceptual.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level00_Conceptual.cs) | Cluster concurrency anomalies, why `lock` / `Monitor` fails across processes, relational advisory locks vs. Redis TTL leases. |
+| [**Level 01**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level01_QuickStart.cs) | **Quick Start & DI** | [`Level01_QuickStart.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level01_QuickStart.cs) | Service collection registration (`AddSqliteDistributedLock`), `TryAcquireAsync`, deterministic `await using` scope release. |
+| [**Level 02**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level02_FullConfiguration.cs) | **Full Configuration & AOT** | [`Level02_FullConfiguration.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level02_FullConfiguration.cs) | All 7 dialect options with `.Validate()`, `DistributedLockMetrics`, and Native AOT `JsonSerializerContext`. |
+| [**Level 03**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level03_RealWorldUseCases.cs) | **Real-World Use Cases** | [`Level03_RealWorldUseCases.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level03_RealWorldUseCases.cs) | Double-spending prevention (`ExecuteWithLockAsync<T>`), webhook deduplication, and `AcquireAllAsync`. |
+| [**Level 04**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level04_TransactionalIntegration.cs) | **Transactional Integration** | [`Level04_TransactionalIntegration.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level04_TransactionalIntegration.cs) | ADO.NET `IDbTransaction` scoped locking (`TryAcquireInTransactionAsync`), `PostgresAdvisoryTransactionLock`, PgBouncer safety. |
+| [**Level 05**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level05_ConcurrentProcessing.cs) | **High Concurrency Contention** | [`Level05_ConcurrentProcessing.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level05_ConcurrentProcessing.cs) | 10 concurrent tasks competing for a single lock key, bounded timeouts, jittered backoff, and strict mutual exclusion verification. |
+| [**Level 06**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level06_ErrorHandling.cs) | **Railway Error Handling** | [`Level06_ErrorHandling.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level06_ErrorHandling.cs) | Exhaustive classification of `DistributedLockErrors` (`LockAlreadyHeld`, `Timeout`, `Canceled`, `LockLost`, `DeadlockVictim`). |
+| [**Level 07**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level07_HandleLostToken.cs) | **Socket Severance & Hashing** | [`Level07_HandleLostToken.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level07_HandleLostToken.cs) | Cooperative abort via `HandleLostToken`, `AcquireHandleAsync`, validation helpers, and `ComputeDeterministicLockId`. |
+| [**Level 08**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level08_FencingTokensAndCustomization.cs) | **Fencing & Customization** | [`Level08_FencingTokensAndCustomization.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level08_FencingTokensAndCustomization.cs) | Kleppmann fencing tokens (`IDistributedLockHandle.FencingToken`), custom provider implementation, and DI seam replacement. |
+| [**Level 09**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level09_MultiEngineShowcase.cs) | **Multi-Engine Dialect Matrix** | [`Level09_MultiEngineShowcase.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level09_MultiEngineShowcase.cs) | Total API parity across all 8 packages (PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite, Redis). |
+| [**Level 10**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level10_EnterpriseArchitecture.cs) | **Enterprise Clean Architecture** | [`Level10_EnterpriseArchitecture.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level10_EnterpriseArchitecture.cs) | AOT-safe static lock dispatch alongside `[DistributedLock]` attribute contracts. |
+| [**Level 11**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level11_ComprehensiveApiCoverage.cs) | **Comprehensive API Gate** | [`Level11_ComprehensiveApiCoverage.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Levels/Level11_ComprehensiveApiCoverage.cs) | 100% AST and semantic verification of all constructors, overloads, handles, extensions, and options. |
 
 #### Running the Showcase Scenarios
 
 ```bash
-# Execute the entire showcase suite across all levels and recipes
+# Execute the entire showcase suite across all levels (00-11) and recipes (01-12)
 dotnet run --project samples/EricksonLopez.DistributedLock.Showcase -- --all
 
-# Execute a specific progressive learning level (0 to 10)
+# Execute a specific progressive learning level (0 to 11)
 dotnet run --project samples/EricksonLopez.DistributedLock.Showcase -- --level 3
 
 # Launch interactive terminal navigation menu
@@ -148,7 +150,7 @@ Stand-alone executable production recipes demonstrating enterprise concurrency p
 | **05** | Worker Loss Detection | [`Recipe05_WorkerLossDetection.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Cookbook/Recipe05_WorkerLossDetection.cs) | Linking `CancellationTokenSource` with `HandleLostToken` for fail-fast aborts. |
 | **06** | Fencing Token Storage Invalidation | [`Recipe06_FencingTokenValidation.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Cookbook/Recipe06_FencingTokenValidation.cs) | Rejecting stale writes in downstream databases. |
 | **07** | OpenTelemetry Metrics Observability | [`Recipe07_OpenTelemetryIntegration.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Cookbook/Recipe07_OpenTelemetryIntegration.cs) | Capturing counters and histograms with `MeterListener`. |
-| **08** | Multi-Database Dialect Switching | [`Recipe08_MultiDbDialectSwitching.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Cookbook/Recipe08_MultiDbDialectSwitching.cs) | Seamlessly alternating between SQLite and enterprise database engines. |
+| **08** | Multi-Database Dialect Switching | [`Recipe08_MultiDbDialectSwitching.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Cookbook/Recipe08_MultiDbDialectSwitching.cs) | Switching between SQLite and relational database engines. |
 | **09** | Declarative Pipeline Attribute Processor | [`Recipe09_DeclarativeAttributeProcessor.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Cookbook/Recipe09_DeclarativeAttributeProcessor.cs) | Automating locking via `DistributedLockAttribute`. |
 | **10** | Graceful Host Shutdown Handling | [`Recipe10_HandlingCancellationAndShutdown.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Cookbook/Recipe10_HandlingCancellationAndShutdown.cs) | Cleanly aborting pending acquisitions on SIGTERM. |
 | **11** | Blocking Acquire Overloads | [`Recipe11_BlockingAcquireOverloads.cs`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/samples/EricksonLopez.DistributedLock.Showcase/Cookbook/Recipe11_BlockingAcquireOverloads.cs) | All five `AcquireAsync` / `AcquireHandleAsync` / `ExecuteWithLockAsync` blocking overloads. |
@@ -171,18 +173,20 @@ dotnet run --project samples/EricksonLopez.DistributedLock.Showcase -- --recipe 
 - [**Architecture & Functional Flow**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/architecture.md) — Layer transitions, component topology, and Mermaid sequence & state diagrams.
 - [**Best Practices & Anti-Patterns**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/best-practices.md) — Production rules, fencing tokens, timeouts, connection pooling, and concurrency guidelines.
 - [**Troubleshooting & Runbook**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/troubleshooting.md) — Diagnostic strategies, metrics monitoring, deadlocks, and failure recovery.
-- [**Official Showcase & Reference Manual**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/showcase.md) — Comprehensive guide to the living Showcase project, covering all 11 progressive levels and 12 production recipes.
+- [**Official Showcase & Reference Manual**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/showcase.md) — Comprehensive guide to the living Showcase project, covering all 12 progressive levels and 12 production recipes.
+- [**Showcase Public API Inventory**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/showcase/api-inventory.md) — Authoritative AST contract inventory across all 8 packages.
+- [**Showcase Functional Map & Invariants**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/showcase/functional-map.md) — Archetype II transition stages and 5 formal invariant axes.
 - [**CI/CD & Quality Engineering**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/ci-cd-and-quality.md) — Automated quality gates, Coverlet coverage, Stryker mutation testing, and NuGet publishing pipelines.
 - [**Functional Parity Audit**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/functional-parity-audit.md) — Comprehensive comparative analysis against industry standards (`Medallion.Threading` and `RedLock.net`).
-- [**Product Strategy**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/product-strategy.md) — Architectural boundaries, multi-dialect roadmap, and lifecycle milestones.
-- [**Framework Testing Roadmap**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/testing-roadmap.md) — Zero-regression quality gates, 1:1 test symmetry, and Stryker mutation testing strategy.
-- [**Sequential ADR Catalog**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/README.md) — Complete repository of architectural decisions and structural constraints.
+- [**Product Strategy**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/product-strategy.md) — Architectural vision, positioning, and system boundaries.
+- [**v1.0.0 → v2.0.0 Migration Guide**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/migration-v2.md) — Breaking change inventory, `EricksonLopez.Result 4.0.0` upgrade steps, and PostgreSQL/Redis constructor migration.
+- [**Sequential ADR Catalog**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/readme.md) — Complete repository of architectural decisions and structural constraints.
 
 ---
 
 ### 🏛️ Architectural Decision Records (ADRs)
 
-All architectural invariants, storage driver mappings, and design trade-offs are formally recorded in the [`docs/adr`](https://github.com/ericksonlopezf/dotnet-distributedlock/tree/main/docs/adr) catalog:
+All architectural invariants, storage driver mappings, and design trade-offs are formally recorded in the [`docs/adr`](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/readme.md) catalog:
 
 | ADR | Title | Status | Summary |
 |:---:|---|:---:|---|
@@ -190,10 +194,11 @@ All architectural invariants, storage driver mappings, and design trade-offs are
 | [**ADR-002**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/adr-002-distributed-lock-options-and-di-registration.md) | **Distributed Lock Options and DI Registration** | `Accepted` | Strongly typed options (`PostgresLockOptions`), thundering herd mitigation via jittered exponential backoff, and DI extensions. |
 | [**ADR-003**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/adr-003-session-lock-keepalive-and-handle-lost-token.md) | **Session Lock Keepalive and Handle Lost Token** | `Accepted` | Active heartbeat monitor design with `PeriodicTimer` and cooperative cancellation via `HandleLostToken` on TCP socket termination. |
 | [**ADR-004**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/adr-004-opentelemetry-metrics-and-observability.md) | **OpenTelemetry Metrics and Observability** | `Accepted` | Native zero-allocation BCL diagnostic instrumentation via `System.Diagnostics.Metrics.Meter` (`EricksonLopez.DistributedLock`). |
-| [**ADR-005**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/adr-005-transaction-and-mediator-ecosystem-integration.md) | **Transaction and Mediator Ecosystem Integration** | `Accepted` | Clean Architecture integration with `EricksonLopez.Transaction` and `EricksonLopez.Mediator` (`IDbTransaction` locks and declarative attributes). |
+| [**ADR-005**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/adr-005-transaction-and-mediator-ecosystem-integration.md) | **Transaction and Mediator Ecosystem Integration** | `Accepted` | Clean Architecture integration with `EricksonLopez.Transaction` and declarative `[DistributedLock]` metadata contract (`DistributedLockAttribute`). |
 | [**ADR-006**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/adr-006-multi-dialect-provider-topology.md) | **Multi-Dialect Provider Topology & Parity** | `Accepted` | Complete support across PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite, and Redis with strict Native AOT package segregation. |
 | [**ADR-007**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/adr-007-test-project-symmetry-and-architecture-rules.md) | **Test Project Symmetry and Architecture Rules** | `Accepted` | Bijective 1:1 symmetry between production packages in `src/` and unit test suites in `tests/`, segregating container-based integration tests. |
 | [**ADR-008**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/adr-008-architectural-reconciliation-and-documentation-governance.md) | **Architectural Reconciliation & Documentation Governance** | `Accepted` | Lowercase kebab-case documentation enforcement, technical English normalization, and community health structure. |
+| [**ADR-009**](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/main/docs/adr/adr-009-forensic-hardening-and-protocol-parity.md) | **Forensic Hardening & Protocol Parity** | `Accepted` | SHA-256 session/transaction parity, autonomous Oracle handle allocation, post-commit MySQL/MariaDB release safety, MariaDB shared-session guard, atomic SQLite fencing, Redis primary enforcement, and bounded OpenTelemetry cardinality. |
 
 ---
 
@@ -245,6 +250,10 @@ dotnet add package EricksonLopez.DistributedLock.Redis
 Configure dedicated connection factories to ensure distributed locks never starve HTTP request connection pools:
 
 ```csharp
+using System;
+using EricksonLopez.DistributedLock.PostgreSql;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -264,7 +273,7 @@ builder.Services.AddPostgresDistributedLock(
 
 ### 2. Immediate Non-Blocking Acquisition (`TryAcquireAsync`)
 
-Execute background workers with exact-once semantics across clustered replicas without throwing exceptions:
+Execute background workers with mutually exclusive execution across clustered replicas without throwing exceptions:
 
 ```csharp
 using EricksonLopez.DistributedLock.Abstractions;
@@ -458,27 +467,42 @@ public async Task<Result<OrderConfirmation>> CheckoutOrderAsync(
 }
 ```
 
-### 4. Declarative Command Serialization in Mediator Pipelines
+### 4. Programmatic Command Serialization in Mediator Handlers
 
-By annotating commands with `[DistributedLock("account:{AccountId}")]`, an application pipeline behavior intercepts commands and acquires distributed locks prior to executing handlers, enforcing serialized execution on specific aggregate roots without polluting domain logic:
+To enforce serialized execution on specific aggregate roots without reflection or runtime attribute scanning (preserving 100% Native AOT compatibility), inject `IDistributedLockProvider` directly into your `EricksonLopez.Mediator` command handler:
 
 ```csharp
-[DistributedLock("account:{AccountId}", TimeoutSeconds = 10, Blocking = true)]
-public sealed record DebitAccountCommand(Guid AccountId, decimal Amount) : IRequest<Result>;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.DistributedLock.Abstractions;
+using EricksonLopez.Mediator;
+using EricksonLopez.Result;
 
-public sealed class DistributedLockPipelineBehavior<TRequest, TResponse>(IDistributedLockProvider lockProvider)
-    : IPipelineBehavior<TRequest, TResponse>
-    where TRequest : notnull
+public sealed record DebitAccountCommand(Guid AccountId, decimal Amount) : ICommand<Result>;
+
+public sealed class DebitAccountCommandHandler(
+    IDistributedLockProvider lockProvider,
+    IAccountRepository repository)
+    : ICommandHandler<DebitAccountCommand, Result>
 {
-    public async Task<TResponse> Handle(TRequest request, RequestHandlerDelegate<TResponse> next, CancellationToken ct)
+    public async ValueTask<Result> Handle(DebitAccountCommand command, CancellationToken cancellationToken = default)
     {
-        var attr = typeof(TRequest).GetCustomAttribute<DistributedLockAttribute>();
-        if (attr is null) return await next();
+        var resourceKey = $"account:{command.AccountId:N}";
+        var lockResult = await lockProvider.TryAcquireAsync(
+            resourceKey,
+            timeout: TimeSpan.FromSeconds(10),
+            cancellationToken: cancellationToken);
 
-        var key = ResolveKeyPattern(attr.ResourceKeyPattern, request);
-        var timeout = TimeSpan.FromSeconds(attr.TimeoutSeconds);
+        if (lockResult.IsFailure)
+        {
+            return Result.Failure(lockResult.Error);
+        }
 
-        return await lockProvider.ExecuteWithLockAsync(key, timeout, async (token) => await next(), ct);
+        await using (lockResult.Value)
+        {
+            return await repository.DebitAsync(command.AccountId, command.Amount, cancellationToken);
+        }
     }
 }
 ```
@@ -544,14 +568,11 @@ Each dialect provider exposes strongly typed configuration options to tune comma
 ```csharp
 // Microsoft SQL Server Configuration
 builder.Services.AddSqlServerDistributedLock(
-    () => new SqlConnection(builder.Configuration.GetConnectionString("SqlServer")),
+    builder.Configuration.GetConnectionString("SqlServer")!,
     options =>
     {
         options.CommandTimeoutSeconds = 30;
         options.KeepaliveCadence = TimeSpan.FromSeconds(15);
-        options.InitialPollingInterval = TimeSpan.FromMilliseconds(50);
-        options.MaxPollingInterval = TimeSpan.FromMilliseconds(500);
-        options.JitterRatio = 0.25;
     });
 
 // Redis Configuration with Automated Lease Renewal
@@ -561,23 +582,23 @@ builder.Services.AddRedisDistributedLock(
     {
         options.KeyPrefix = "production_locks:";
         options.DefaultExpiry = TimeSpan.FromSeconds(45);
-        options.KeepaliveCadence = TimeSpan.FromSeconds(10); // Automated lease renewal cadence
-        options.InitialPollingInterval = TimeSpan.FromMilliseconds(50);
-        options.MaxPollingInterval = TimeSpan.FromMilliseconds(500);
-        options.JitterRatio = 0.25;
+        options.KeepaliveCadence = TimeSpan.FromSeconds(10); // Automated lease renewal cadence (< DefaultExpiry)
+        options.RetryInterval = TimeSpan.FromMilliseconds(50);
+        options.MaxRetryInterval = TimeSpan.FromMilliseconds(500);
+        options.BackoffJitter = true;
     });
 ```
 
 ### OpenTelemetry Instrumentation
 
-The library provides zero-allocation diagnostic telemetry through the BCL `System.Diagnostics.Metrics` API under the `EricksonLopez.DistributedLock` meter:
+The library provides bounded-cardinality diagnostic telemetry through the BCL `System.Diagnostics.Metrics` API under the `EricksonLopez.DistributedLock` meter (`IncludeHighCardinalityTags = false` by default to prevent OOM cardinality explosion; set `DistributedLockMetrics.IncludeHighCardinalityTags = true` only in controlled diagnostic environments):
 
-| Metric Instrument | Instrument Type | Unit | Tags / Dimensions | Purpose |
-|---|---|---|---|---|
-| `distributed_lock.acquisitions` | Counter | `{acquisition}` | `resource_id`, `lock_type`, `status` | Tracks all acquisition attempts (`acquired`, `already_held`, `timeout`, `canceled`, `error`). |
-| `distributed_lock.wait_duration` | Histogram | `ms` | `resource_id`, `lock_type`, `status` | Measures latency elapsed attempting to acquire the lock. |
-| `distributed_lock.hold_duration` | Histogram | `ms` | `resource_id`, `lock_type` | Measures the duration an acquired lock was actively held before disposal. |
-| `distributed_lock.lost` | Counter | `{lock}` | `resource_id`, `lock_id` | Tracks unexpected lock loss events caused by socket disconnects or keepalive drops. |
+| Metric Instrument | Instrument Type | Unit | Default Bounded Tags | Opt-In High-Cardinality Tags | Purpose |
+|---|---|---|---|---|---|
+| `distributed_lock.acquisitions` | Counter | `{acquisition}` | `provider`, `lock_type`, `status` | `resource_id` | Tracks all acquisition attempts (`acquired`, `already_held`, `timeout`, `canceled`, `deadlock_victim`, `error`). |
+| `distributed_lock.wait_duration` | Histogram | `ms` | `provider`, `lock_type`, `status` | `resource_id` | Measures latency elapsed attempting to acquire the lock. |
+| `distributed_lock.hold_duration` | Histogram | `ms` | `provider`, `lock_type` | `resource_id` | Measures the duration an acquired lock was actively held before disposal. |
+| `distributed_lock.lost` | Counter | `{lock}` | `provider` | `resource_id`, `lock_id` | Tracks unexpected lock loss events caused by socket disconnects or lease renewal failures. |
 
 #### OpenTelemetry Registration
 
@@ -607,12 +628,14 @@ All relational packages (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`
 
 ---
 
+> **Target Framework & Lifecycle Policy**: Pure `.NET 10` (`net10.0` Modern LTS) runtime floor with zero legacy polyfills and Native AOT & trimming compliance (`IsAotCompatible=true`, `EnableTrimAnalyzer=true`) across abstractions and all six relational providers (`Redis` is Partial AOT due to `StackExchange.Redis`).
+
 ## 🧪 Testing & Quality
 
-`EricksonLopez.DistributedLock` adheres to enterprise-grade DevSecOps standards and zero-regression quality gates:
+`EricksonLopez.DistributedLock` enforces DevSecOps checks and zero-regression quality gates:
 
-- **1:1 Test Suite Symmetry**: Every production package under `src/` has an identical dedicated unit test assembly under `tests/` executed across `.NET 8.0`, `.NET 9.0`, and `.NET 10.0`.
-- **Architectural Rules Enforcement (`NetArchTest.Rules`)**:
+- **1:1 Test Suite Symmetry**: Every production package under `src/` has an identical dedicated unit test assembly under `tests/` executed on `.NET 10.0 LTS` (`net10.0`).
+- **Architectural Rules Enforcement (BCL `System.Reflection`)**:
   - `Abstractions` maintains zero references to concrete database drivers or client packages.
   - Dialect isolation: zero cross-dependencies between dialect packages (e.g., `PostgreSql` cannot reference `SqlServer` or `Redis`).
   - All providers, handles, and options are strictly `sealed` to guarantee compiler devirtualization and Native AOT performance.
@@ -626,31 +649,22 @@ All relational packages (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`
 
 ## ⚡ Performance Benchmarks
 
-> **Environment:** .NET 10.0.11, X64 RyuJIT, BenchmarkDotNet v0.14.0 / In-Process Memory Profiler
-
-### Primary Operations & Allocation Benchmark
-
-| Method | Mean | Allocated |
-|---|---:|---:|
-| `TryAcquireAsync (Contention Fast-Path)` | < 1 µs | **0 B** |
-| `TryAcquireInTransactionAsync (Contended)` | < 1 µs | **0 B** |
-| `GenerateLockId (SHA-256 Key <= 256 B)` | 12.4 ns | **0 B** |
-| `DisposeAsync (Transaction-Bound Fast-Path)` | 0.00 ns | **0 B** |
-| `Uncontended Session Lock + Release (P50)` | 0.29 ms | ~680 B |
+> [!NOTE]
+> **Benchmark Status:** This repository does not ship a `BenchmarkDotNet` project or committed `BenchmarkDotNet.Artifacts/results/` baseline. No synthetic nanosecond timings are claimed. The engineering profile below reflects the verified allocation and algorithmic properties of the compiled `src/` code on `.NET 10 LTS` (`net10.0`).
 
 ### Allocation Profile & Memory Guarantees
 
-| Operation | Allocation Characteristic |
+| Operation | Allocation & Algorithmic Characteristic |
 |---|---|
-| `TryAcquireAsync` — contention failure path | **Zero-allocation** — returns cached `DistributedLockErrors.LockAlreadyHeld` error |
-| `TryAcquireInTransactionAsync` — contention path | **Zero-allocation** — returns static error without heap objects |
-| `IDistributedLockHandle.DisposeAsync` (transaction-bound) | **Zero-allocation** — returns `ValueTask.CompletedTask` directly |
-| `TryAcquireAsync` — session lock success path | Allocates: dedicated `DbConnection`, lock handle instance, `CancellationTokenSource` ×2, background keepalive `Task` |
-| SHA-256 Key Derivation (`GenerateLockId`) | Stack-allocated for resource keys ≤ 256 UTF-8 bytes; `ArrayPool<byte>` for longer keys |
+| `TryAcquireAsync` — contention failure path | **0 B domain error allocation** — returns cached static `DistributedLockErrors.LockAlreadyHeld` inside `Result<T>` without exception stack unwinding |
+| `TryAcquireInTransactionAsync` — contention path | **0 B domain error allocation** — returns cached static `DistributedLockErrors` without heap error objects |
+| `IDistributedLockHandle.DisposeAsync` (transaction-bound) | **0 B** — returns `ValueTask.CompletedTask` directly (PostgreSQL/SQL Server/Oracle/SQLite release on commit/rollback; MySQL/MariaDB explicitly execute `RELEASE_LOCK`) |
+| `TryAcquireAsync` — session lock acquisition | Allocates: dedicated `DbConnection`, sealed lock handle instance, linked `CancellationTokenSource` instances, and background `PeriodicTimer` keepalive `Task` |
+| SHA-256 Key Derivation (`GenerateLockId`) | Stack-allocated (`stackalloc`) UTF-8 + SHA-256 buffers for resource keys `<= 256` UTF-8 bytes; rents from `ArrayPool<byte>.Shared` for longer keys |
 
-- **Zero Allocation Contention Paths**: Contention outcomes return static cached error instances (`DistributedLockErrors.LockAlreadyHeld`), resulting in zero heap allocation during high-contention spikes.
+- **Zero-Allocation Contention Paths**: Contention outcomes return static cached error instances (`DistributedLockErrors.LockAlreadyHeld`), eliminating exception-throwing GC churn during contention spikes.
 - **Span-Based Key Processing**: Hash derivation uses `SHA256.HashData` over stackalloc UTF-8 spans with `BinaryPrimitives.ReadInt64LittleEndian`, minimizing GC pressure.
-- **P50 Latency**: Sub-millisecond execution (0.29 ms) for uncontended acquisition across local relational engines.
+- **Jittered Exponential Backoff**: Randomized backoff spreads competing waiters across intervals to avoid thundering herd connection-pool saturation.
 
 ---
 
@@ -658,28 +672,28 @@ All relational packages (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`
 
 ### Runtime & Native AOT Support
 
-| Package | .NET 8.0 LTS | .NET 9.0 STS | .NET 10.0 LTS | Native AOT | Trimmable | Storage Driver |
-|---|:---:|:---:|:---:|:---:|:---:|---|
-| `DistributedLock.Abstractions` | Yes | Yes | Yes | Yes | Yes | Pure Contracts |
-| `DistributedLock.PostgreSql` | Yes | Yes | Yes | Yes | Yes | Pure ADO.NET (consumer-provided `DbConnection`) |
-| `DistributedLock.SqlServer` | Yes | Yes | Yes | Yes | Yes | `Microsoft.Data.SqlClient` |
-| `DistributedLock.MySql` | Yes | Yes | Yes | Yes | Yes | `MySqlConnector` |
-| `DistributedLock.MariaDb` | Yes | Yes | Yes | Yes | Yes | `MySqlConnector` |
-| `DistributedLock.Oracle` | Yes | Yes | Yes | Yes | Yes | `Oracle.ManagedDataAccess.Core` |
-| `DistributedLock.Sqlite` | Yes | Yes | Yes | Yes | Yes | `Microsoft.Data.Sqlite` |
-| `DistributedLock.Redis` | Yes | Yes | Yes | Partial | Yes | `StackExchange.Redis` |
+| Package | .NET 10.0 LTS | Native AOT | Trimmable | Storage Driver |
+|---|:---:|:---:|:---:|---|
+| `EricksonLopez.DistributedLock.Abstractions` | Yes | Yes | Yes | Pure Contracts |
+| `EricksonLopez.DistributedLock.PostgreSql` | Yes | Yes | Yes | Pure ADO.NET (consumer-provided `DbConnection`) |
+| `EricksonLopez.DistributedLock.SqlServer` | Yes | Yes | Yes | `Microsoft.Data.SqlClient` |
+| `EricksonLopez.DistributedLock.MySql` | Yes | Yes | Yes | `MySqlConnector` |
+| `EricksonLopez.DistributedLock.MariaDb` | Yes | Yes | Yes | `MySqlConnector` |
+| `EricksonLopez.DistributedLock.Oracle` | Yes | Yes | Yes | `Oracle.ManagedDataAccess.Core` |
+| `EricksonLopez.DistributedLock.Sqlite` | Yes | Yes | Yes | `Microsoft.Data.Sqlite` |
+| `EricksonLopez.DistributedLock.Redis` | Yes | Partial | Yes | `StackExchange.Redis` |
 
 ### Storage Engine Primitives Matrix
 
-| Storage Engine | Underlying Primitive | Session Lock | Transaction Lock | Native Blocking | Keepalive Support |
-|---|---|:---:|:---:|:---:|:---:|
-| **PostgreSQL** | `pg_advisory_lock` / `pg_try_advisory_xact_lock` | Yes | Yes | Yes | Yes (`PeriodicTimer`) |
-| **SQL Server** | `sys.sp_getapplock` / `sys.sp_releaseapplock` | Yes | Yes | Yes | Yes (`PeriodicTimer`) |
-| **MySQL** | `GET_LOCK` / `RELEASE_LOCK` | Yes | No | Yes | Yes (`PeriodicTimer`) |
-| **MariaDB** | `GET_LOCK` / `RELEASE_LOCK` | Yes | No | Yes | Yes (`PeriodicTimer`) |
-| **Oracle** | `DBMS_LOCK.REQUEST` / `DBMS_LOCK.RELEASE` | Yes | Yes | Yes | Yes (`PeriodicTimer`) |
-| **SQLite** | Atomic Table Coordination (`__distributed_locks`) | Yes | Yes | No | No (File-Level) |
-| **Redis** | `SET key token NX PX` + Lua script | Yes | No | No | Yes (Lease Renewal) |
+| Storage Engine | Underlying Primitive | Session Lock | Transaction Lock | Native Blocking | Keepalive Support | Monotonic `FencingToken` |
+|---|---|:---:|:---:|:---:|:---:|:---:|
+| **PostgreSQL** | `pg_advisory_lock` / `pg_try_advisory_xact_lock` | Yes | Yes | Yes | Yes (`PeriodicTimer`) | No (`null`) |
+| **SQL Server** | `sys.sp_getapplock` / `sys.sp_releaseapplock` | Yes | Yes | Yes | Yes (`PeriodicTimer`) | No (`null`) |
+| **MySQL** | `GET_LOCK` / `RELEASE_LOCK` | Yes | No | Yes | Yes (`PeriodicTimer`) | No (`null`) |
+| **MariaDB** | `GET_LOCK` / `RELEASE_LOCK` | Yes | No | Yes | Yes (`PeriodicTimer`) | No (`null`) |
+| **Oracle** | `DBMS_LOCK.REQUEST` / `DBMS_LOCK.RELEASE` | Yes | Yes | Yes | Yes (`PeriodicTimer`) | No (`null`) |
+| **SQLite** | Atomic Table Coordination (`__distributed_locks`) | Yes | Yes *(fixed 60s TTL)* | No | Yes (Lease Renewal) | **Yes** (`__distributed_lock_sequence`) |
+| **Redis** | `SET key token NX PX` + Lua script (`DemandMaster`) | Yes | No | No | Yes (Lease Renewal) | No (`null` default; optional ctor param) |
 
 ### Error Code Mapping to RFC 9457 Problem Details
 
@@ -689,6 +703,7 @@ All relational packages (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`
 | `DistributedLock.Timeout` | `408 Request Timeout` | Lock Acquisition Timeout | Could not acquire the lock within the requested timeout period. |
 | `DistributedLock.Lost` | `500 Internal Server Error` | Distributed Lock Lost | Socket disconnect or keepalive drop invalidated lock ownership. |
 | `DistributedLock.Canceled` | `499 Client Closed Request` | Lock Acquisition Canceled | Application shutdown token triggered during acquisition. |
+| `DistributedLock.DeadlockVictim` | `409 Conflict` | Deadlock Victim *(Retryable)* | Storage engine chose the acquiring session/transaction as a deadlock victim (e.g., PostgreSQL `40P01`, SQL Server `1205`, MySQL/MariaDB `1213`). |
 
 ---
 
@@ -698,40 +713,40 @@ All relational packages (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`
 
 ```mermaid
 flowchart TD
-    Start([TryAcquireAsync]) --> HashKey[Compute 64-bit Hash via SHA-256]
-    HashKey --> OpenConn[Obtain Dedicated Database Connection]
-    OpenConn --> ExecPrimitive{Execute Native Primitive\ne.g., pg_try_advisory_lock}
-    
-    ExecPrimitive -- Lock Granted --> InitHandle[Create IDistributedLockHandle]
-    InitHandle --> StartKeepalive[Start PeriodicTimer Keepalive Monitor]
-    StartKeepalive --> SuccessResult[Return Result.Success Handle]
-    
-    ExecPrimitive -- Contended --> CheckTimeout{Timeout Specified?}
-    CheckTimeout -- No / Zero --> ConflictResult[Return Result.Failure LockAlreadyHeld]
-    CheckTimeout -- Yes > 0 --> CalcBackoff[Calculate Exponential Backoff with Jitter]
-    
-    CalcBackoff --> Delay[Task.Delay with Jitter]
-    Delay --> CheckElapsed{Timeout Elapsed or Canceled?}
-    CheckElapsed -- Yes --> TimeoutResult[Return Result.Failure Timeout]
-    CheckElapsed -- No --> ExecPrimitive
+    Start(["TryAcquireAsync"]) --> HashKey["Compute 64-bit Hash via SHA-256"]
+    HashKey --> OpenConn["Obtain Dedicated Database Connection"]
+    OpenConn --> ExecPrimitive{"Execute Native Primitive (pg_try_advisory_lock)"}
+
+    ExecPrimitive -- "Lock Granted" --> InitHandle["Create IDistributedLockHandle"]
+    InitHandle --> StartKeepalive["Start PeriodicTimer Keepalive Monitor"]
+    StartKeepalive --> SuccessResult["Return Result.Success(Handle)"]
+
+    ExecPrimitive -- "Contended" --> CheckTimeout{"Timeout Specified?"}
+    CheckTimeout -- "No / Zero" --> ConflictResult["Return Result.Failure(LockAlreadyHeld)"]
+    CheckTimeout -- "Yes > 0" --> CalcBackoff["Calculate Exponential Backoff with Jitter"]
+
+    CalcBackoff --> Delay["Task.Delay with Jitter"]
+    Delay --> CheckElapsed{"Timeout Elapsed or Canceled?"}
+    CheckElapsed -- "Yes" --> TimeoutResult["Return Result.Failure(Timeout)"]
+    CheckElapsed -- "No" --> ExecPrimitive
 ```
 
 ### Distributed Lock Handle Lifecycle
 
 ```mermaid
-stateDiagram-v8
+stateDiagram-v2
     [*] --> Unacquired
-    Unacquired --> Acquiring : TryAcquireAsync / AcquireAsync
-    Acquiring --> Contended : Lock Held by Another Node
-    Contended --> Retrying : Backoff with Randomized Jitter
+    Unacquired --> Acquiring : "TryAcquireAsync / AcquireAsync"
+    Acquiring --> Contended : "Lock Held by Another Node"
+    Contended --> Retrying : "Backoff with Randomized Jitter"
     Retrying --> Acquiring
-    Contended --> Unacquired : Timeout / Canceled
-    Acquiring --> Held : Lock Granted by Engine
-    Held --> HeartbeatActive : PeriodicTimer Ping (SELECT 1;)
-    HeartbeatActive --> Held : Ping Succeeded
-    HeartbeatActive --> Lost : TCP Socket Severed / Node Partition
-    Lost --> [*] : HandleLostToken Triggered (Fail-Fast)
-    Held --> Released : DisposeAsync
+    Contended --> Unacquired : "Timeout / Canceled"
+    Acquiring --> Held : "Lock Granted by Engine"
+    Held --> HeartbeatActive : "PeriodicTimer Ping (SELECT 1)"
+    HeartbeatActive --> Held : "Ping Succeeded"
+    HeartbeatActive --> Lost : "TCP Socket Severed / Node Partition"
+    Lost --> [*] : "HandleLostToken Triggered (Fail-Fast)"
+    Held --> Released : "DisposeAsync"
     Released --> [*]
 ```
 
@@ -740,16 +755,34 @@ stateDiagram-v8
 String resource names are deterministically converted into 64-bit signed integers (`bigint`) via SHA-256 truncation:
 
 ```csharp
+using System;
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+using EricksonLopez.DistributedLock.PostgreSql;
+
 // Prefer the public API for all consumer use cases:
 long lockId = PostgresDistributedLockProvider.GenerateLockId(resourceId);
 
-// Equivalent internal implementation (shown for documentation purposes):
+// Equivalent internal SHA-256 truncation algorithm:
 Span<byte> hash = stackalloc byte[32];
 SHA256.HashData(Encoding.UTF8.GetBytes(resourceId), hash);
-long lockId = System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(hash); // little-endian byte order
+long derivedLockId = BinaryPrimitives.ReadInt64LittleEndian(hash); // little-endian byte order
 ```
 
 With a 64-bit integer keyspace ($2^{64} \approx 1.84 \times 10^{19}$ distinct values), the mathematical collision probability for 100,000 distinct concurrent locks is less than $2.71 \times 10^{-10}$. To eliminate namespace collisions, always prefix resource keys hierarchically (e.g., `"tenant:{TenantId}:subsystem:{ResourceId}"`).
+
+### Formal Invariants & Consistency Model (ADR-061)
+
+Every provider implementing `IDistributedLockProvider` adheres to five explicit contract invariants:
+
+1. **Preconditions**: `resourceId` must be non-empty, non-whitespace, and at most `DistributedLockExtensions.MaxResourceIdByteLength` (`16,384`) UTF-8 bytes; wait `TimeSpan` values must be non-negative or `Timeout.InfiniteTimeSpan`; and connection/transaction/multiplexer dependencies must be open or producible by the supplied factory.
+2. **Consistency Boundary (ADR-061 Separation)**: `EricksonLopez.DistributedLock` implements **pessimistic mutual exclusion** (coordination leases, database advisory locks, application locks) within the connected locking engine's authority (primary database instance or Redis master). It is strictly segregated from **optimistic concurrency control** (`EricksonLopez.Concurrency` CAS / RowVersion checks on persistent entities): distributed locks serialize concurrent actors around side effects or workflows, whereas CAS/RowVersion guarantees storage-level state integrity against stale writers.
+3. **Failure Model**: Expected coordination outcomes—contention (`DistributedLockErrors.LockAlreadyHeld`), timeout (`DistributedLockErrors.Timeout`), cooperative cancellation (`DistributedLockErrors.Canceled`), deadlock victimization (`DistributedLockErrors.DeadlockVictim`), and post-acquisition ownership loss (`DistributedLockErrors.LockLost`)—are returned explicitly through `EricksonLopez.Result.Result<T>`. Only programmer bugs (invalid arguments, disposed providers, invalid connection state) and unhandled infrastructure outages raise exceptions.
+4. **Lease & Time Semantics**:
+   - **Session & Transaction Providers** (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`): Locks have no server TTL; transaction locks release atomically on `COMMIT`/`ROLLBACK`, while session locks persist until explicit unlock or backend socket termination, monitored via periodic `PeriodicTimer` keepalive probes (`SELECT 1` / `SELECT 1 FROM DUAL`).
+   - **Lease-Backed Providers** (`Redis`, `Sqlite`): Locks carry explicit TTL expirations (`RedisLockOptions.DefaultExpiry`, `SqliteLockOptions.LockTtl`) renewed periodically by keepalive loops; stop-the-world GC pauses or wall-clock jumps exceeding the TTL can expire a lease, triggering `IDistributedLockHandle.HandleLostToken`.
+5. **Safety & Liveness Guarantees**: At most one active owner holds a given key within the backend's consistency model; `AcquireAllAsync` acquires multiple keys in deterministic ordinal lexicographical order under a shared `Stopwatch` deadline with LIFO rollback to eliminate lock-order deadlocks; and `Sqlite` emits strictly monotonic `IDistributedLockHandle.FencingToken` values (`RedisDistributedLockHandle` exposes an optional `fencingToken` constructor parameter; `null` by default on `RedisDistributedLockProvider` and advisory-lock RDBMS engines) for atomic downstream storage validation.
 
 ---
 
@@ -799,20 +832,23 @@ With a 64-bit integer keyspace ($2^{64} \approx 1.84 \times 10^{19}$ distinct va
 > ### 5. SQLite Cross-Process Lock Contention
 > **Symptom**: SQLite provider returns `SQLite Error 5: 'database is locked'`.  
 > **Low-Level Cause**: SQLite operates as a single-writer file-based database. High-frequency concurrent writes to the `__distributed_locks` coordination table can trigger transient database-level locks.  
-> **Remediation**: Enable WAL mode (`PRAGMA journal_mode=WAL;`) and configure `SqliteLockOptions.InitialPollingInterval` with backoff jitter.
+> **Remediation**: Enable WAL mode (`PRAGMA journal_mode=WAL;`) and configure `SqliteLockOptions.RetryInterval` with `BackoffJitter = true`.
 
 ---
 
 ## 🌐 Part of the EricksonLopez Ecosystem
 
-`EricksonLopez.DistributedLock` seamlessly integrates with foundational Tier 0 and Tier 1 libraries in the `EricksonLopez.*` platform:
+`EricksonLopez.DistributedLock` integrates directly with foundational Tier 0 and Tier 1 libraries in `EricksonLopez.*`:
 
 - ⚡ [**EricksonLopez.Result**](https://github.com/ericksonlopezf/dotnet-result) — High-Performance Struct-Based Result Pattern & Telemetry.
 - 🧱 [**EricksonLopez.SharedKernel**](https://github.com/ericksonlopezf/dotnet-shared-kernel) — Domain Primitives, Specifications, and Domain Events.
+- 🔐 **EricksonLopez.DistributedLock** — Distributed Mutual Exclusion, Advisory Locks, and Keepalive Fencing.
 - 🔄 [**EricksonLopez.Concurrency**](https://github.com/ericksonlopezf/dotnet-concurrency) — Optimistic Concurrency Control (OCC) and Version Checking.
 - 💳 [**EricksonLopez.Transaction**](https://github.com/ericksonlopezf/dotnet-transaction) — Ambient Database Transaction Coordination and Savepoint Management.
 - 📡 [**EricksonLopez.Mediator**](https://github.com/ericksonlopezf/dotnet-mediator) — Zero-Allocation Compile-Time Mediator and Pipeline Behaviors.
 - 🔍 [**EricksonLopez.Specification**](https://github.com/ericksonlopezf/dotnet-specification) — Composable AOT-First Specification Pattern.
+
+Explore the complete ecosystem at [https://ericksonlopez.dev](https://ericksonlopez.dev).
 
 ---
 
@@ -822,7 +858,7 @@ Contributions, issues, and feature requests are welcome! To contribute to `Erick
 
 ### Local Development Prerequisites
 
-- [.NET SDK](https://dotnet.microsoft.com/download) `8.0`, `9.0`, and `10.0`
+- [.NET SDK](https://dotnet.microsoft.com/download) `10.0` (`global.json` pinned to `10.0.100`)
 - [Docker](https://www.docker.com/) / [Podman](https://podman.io/) (required for containerized integration tests)
 - [Stryker.NET](https://stryker-mutator.io/docs/stryker-net/introduction/) (`dotnet tool install -g dotnet-stryker`)
 
@@ -838,9 +874,8 @@ dotnet test EricksonLopez.DistributedLock.slnx -c Release --filter "FullyQualifi
 # 3. Execute Native AOT smoke test executable
 dotnet run --project tests/EricksonLopez.DistributedLock.AotSmokeTest/EricksonLopez.DistributedLock.AotSmokeTest.csproj -c Release
 
-# 4. Run mutation testing on a specific dialect provider
-cd src/EricksonLopez.DistributedLock.PostgreSql
-dotnet-stryker --config-file stryker-config.json --break-at 95 --concurrency 2
+# 4. Run mutation testing on a specific dialect provider (from repo root)
+dotnet stryker --config-file stryker-postgresql-config.json --break-at 95 --concurrency 2
 ```
 
 ### Community & Governance Documents

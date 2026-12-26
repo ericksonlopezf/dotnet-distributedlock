@@ -94,7 +94,7 @@ public sealed class SqliteDistributedLockProviderTests
     [InlineData("")]
     [InlineData(" ")]
     [InlineData(null)]
-    public async Task TryAcquireAsync_WithTimeout_InvalidResourceId_ThrowsArgumentException(string? resourceId)
+    public async Task TryAcquireAsync_WithTimeoutInvalidResourceId_ThrowsArgumentException(string? resourceId)
     {
         var provider = new SqliteDistributedLockProvider(new FakeDbConnection(), _logger);
         var act = () => provider.TryAcquireAsync(resourceId!, TimeSpan.FromSeconds(5));
@@ -102,10 +102,10 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_NegativeTimeout_ThrowsArgumentOutOfRangeException()
+    public async Task TryAcquireAsync_WithTimeoutNegativeTimeout_ThrowsArgumentOutOfRangeException()
     {
         var provider = new SqliteDistributedLockProvider(new FakeDbConnection(), _logger);
-        var act = () => provider.TryAcquireAsync("res-neg", TimeSpan.FromMilliseconds(-1));
+        var act = () => provider.TryAcquireAsync("res-neg", TimeSpan.FromSeconds(-1));
         await act.Should().ThrowAsync<ArgumentOutOfRangeException>().WithParameterName("timeout");
     }
 
@@ -135,7 +135,7 @@ public sealed class SqliteDistributedLockProviderTests
     [InlineData("")]
     [InlineData(" ")]
     [InlineData(null)]
-    public async Task TryAcquireHandleAsync_WithTimeout_InvalidResourceId_ThrowsArgumentException(string? resourceId)
+    public async Task TryAcquireHandleAsync_WithTimeoutInvalidResourceId_ThrowsArgumentException(string? resourceId)
     {
         var provider = new SqliteDistributedLockProvider(new FakeDbConnection(), _logger);
         var act = () => provider.TryAcquireHandleAsync(resourceId!, TimeSpan.FromSeconds(5));
@@ -143,7 +143,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_NegativeTimeout_ThrowsArgumentOutOfRangeException()
+    public async Task TryAcquireHandleAsync_WithTimeoutNegativeTimeout_ThrowsArgumentOutOfRangeException()
     {
         var provider = new SqliteDistributedLockProvider(new FakeDbConnection(), _logger);
         var act = () => provider.TryAcquireHandleAsync("res-neg", TimeSpan.FromSeconds(-5));
@@ -166,7 +166,7 @@ public sealed class SqliteDistributedLockProviderTests
     #region Connection Factory (Dedicated Session) Mode
 
     [Fact]
-    public async Task TryAcquireHandleAsync_DedicatedMode_Success_InitializesTableAndInsertsLock()
+    public async Task TryAcquireHandleAsync_DedicatedModeSuccess_InitializesTableAndInsertsLock()
     {
         FakeDbConnection? createdConn = null;
         var commands = new System.Collections.Generic.List<FakeDbCommand>();
@@ -194,7 +194,7 @@ public sealed class SqliteDistributedLockProviderTests
         createdConn.Should().NotBeNull();
         createdConn!.OpenAsyncCallCount.Should().Be(1);
 
-        commands.Should().HaveCount(2);
+        commands.Should().HaveCount(3);
         commands[0].CommandText.Should().Contain("CREATE TABLE IF NOT EXISTS __distributed_locks");
         commands[0].CommandTimeout.Should().Be(25);
         commands[1].CommandText.Should().Contain("INSERT INTO __distributed_locks");
@@ -202,13 +202,14 @@ public sealed class SqliteDistributedLockProviderTests
         commands[1].Parameters["@ResourceId"]!.Value.Should().Be("order-invoice-101");
         commands[1].Parameters["@OwnerId"]!.ParameterName.Should().Be("@OwnerId");
         commands[1].Parameters["@OwnerId"]!.Value!.ToString()!.Length.Should().Be(32);
+        commands[2].CommandText.Should().Contain("UPDATE __distributed_locks SET fencing_token");
 
         await result.Value.DisposeAsync();
         createdConn.DisposeAsyncCallCount.Should().Be(1);
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_DedicatedMode_SubsequentCall_SkipsTableCreation()
+    public async Task TryAcquireHandleAsync_DedicatedModeSubsequentCall_SkipsTableCreation()
     {
         var commands = new System.Collections.Generic.List<FakeDbCommand>();
 
@@ -231,16 +232,18 @@ public sealed class SqliteDistributedLockProviderTests
         var second = await provider.TryAcquireHandleAsync("second-res");
         second.IsSuccess.Should().BeTrue();
 
-        // First call executed CREATE TABLE + INSERT (2 commands).
-        // Second call should only execute INSERT (1 command).
-        commands.Should().HaveCount(3);
+        // First call executed CREATE TABLE + INSERT + UPDATE fencing_token (3 commands).
+        // Second call skips CREATE TABLE and executes INSERT + UPDATE fencing_token (2 commands).
+        commands.Should().HaveCount(5);
         commands[0].CommandText.Should().Contain("CREATE TABLE");
         commands[1].CommandText.Should().Contain("INSERT INTO");
-        commands[2].CommandText.Should().Contain("INSERT INTO");
+        commands[2].CommandText.Should().Contain("UPDATE __distributed_locks SET fencing_token");
+        commands[3].CommandText.Should().Contain("INSERT INTO");
+        commands[4].CommandText.Should().Contain("UPDATE __distributed_locks SET fencing_token");
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_DedicatedMode_ConstraintViolation_ReturnsLockAlreadyHeldAndDisposes()
+    public async Task TryAcquireHandleAsync_DedicatedModeConstraintViolation_ReturnsLockAlreadyHeldAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -268,7 +271,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_DedicatedMode_PreCanceled_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_DedicatedModePreCanceled_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -290,7 +293,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_DedicatedMode_OperationCanceledException_ReturnsCanceledAndDisposes()
+    public async Task TryAcquireHandleAsync_DedicatedModeOperationCanceledException_ReturnsCanceledAndDisposes()
     {
         using var cts = new CancellationTokenSource();
         FakeDbConnection? createdConn = null;
@@ -316,7 +319,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_DedicatedMode_UnexpectedException_RethrowsAndDisposes()
+    public async Task TryAcquireHandleAsync_DedicatedModeUnexpectedException_RethrowsAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -340,7 +343,7 @@ public sealed class SqliteDistributedLockProviderTests
     #region Ambient (Existing Connection) Mode
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_Success_ReturnsAmbientLockHandle()
+    public async Task TryAcquireHandleAsync_AmbientModeSuccess_ReturnsAmbientLockHandle()
     {
         var conn = new FakeDbConnection();
         var commands = new System.Collections.Generic.List<FakeDbCommand>();
@@ -358,31 +361,32 @@ public sealed class SqliteDistributedLockProviderTests
         result.Value.ResourceId.Should().Be("ambient-res-1");
         result.Value.HandleLostToken.Should().Be(CancellationToken.None);
 
-        commands.Should().HaveCount(2);
+        commands.Should().HaveCount(3);
         commands[0].CommandText.Should().Contain("CREATE TABLE");
         commands[1].CommandText.Should().Contain("INSERT INTO");
         commands[1].Parameters["@ResourceId"]!.ParameterName.Should().Be("@ResourceId");
         commands[1].Parameters["@ResourceId"]!.Value.Should().Be("ambient-res-1");
         commands[1].Parameters["@OwnerId"]!.ParameterName.Should().Be("@OwnerId");
         commands[1].Parameters["@OwnerId"]!.Value!.ToString()!.Length.Should().Be(32);
+        commands[2].CommandText.Should().Contain("UPDATE __distributed_locks SET fencing_token");
 
         // Dispose ambient handle: should execute DELETE without disposing connection
         await result.Value.DisposeAsync();
-        commands.Should().HaveCount(3);
-        commands[2].CommandText.Should().Contain("DELETE FROM __distributed_locks");
-        commands[2].Parameters["@ResourceId"]!.ParameterName.Should().Be("@ResourceId");
-        commands[2].Parameters["@ResourceId"]!.Value.Should().Be("ambient-res-1");
-        commands[2].Parameters["@OwnerId"]!.ParameterName.Should().Be("@OwnerId");
-        commands[2].Parameters["@OwnerId"]!.Value!.ToString()!.Length.Should().Be(32);
+        commands.Should().HaveCount(4);
+        commands[3].CommandText.Should().Contain("DELETE FROM __distributed_locks");
+        commands[3].Parameters["@ResourceId"]!.ParameterName.Should().Be("@ResourceId");
+        commands[3].Parameters["@ResourceId"]!.Value.Should().Be("ambient-res-1");
+        commands[3].Parameters["@OwnerId"]!.ParameterName.Should().Be("@OwnerId");
+        commands[3].Parameters["@OwnerId"]!.Value!.ToString()!.Length.Should().Be(32);
         conn.DisposeAsyncCallCount.Should().Be(0);
 
         // Idempotent dispose
         await result.Value.DisposeAsync();
-        commands.Should().HaveCount(3);
+        commands.Should().HaveCount(4);
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_ConstraintViolation_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireHandleAsync_AmbientModeConstraintViolation_ReturnsLockAlreadyHeld()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteNonQueryAsyncHandler = (cmd, _) =>
@@ -402,7 +406,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_PreCanceled_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_AmbientModePreCanceled_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -416,7 +420,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_OperationCanceledException_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_AmbientModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var conn = new FakeDbConnection();
@@ -434,7 +438,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AmbientLockHandle_DisposeAsync_WhenConnectionClosed_SkipsDelete()
+    public async Task AmbientLockHandle_DisposeAsyncWhenConnectionClosed_SkipsDelete()
     {
         var conn = new FakeDbConnection();
         var commands = new System.Collections.Generic.List<FakeDbCommand>();
@@ -452,12 +456,12 @@ public sealed class SqliteDistributedLockProviderTests
         conn.SetState(ConnectionState.Closed);
         await result.Value.DisposeAsync();
 
-        // Only the initial 2 commands (CREATE + INSERT) should have run
-        commands.Should().HaveCount(2);
+        // Only the initial 3 commands (CREATE + INSERT + UPDATE fencing_token) should have run
+        commands.Should().HaveCount(3);
     }
 
     [Fact]
-    public async Task AmbientLockHandle_DisposeAsync_WhenExceptionThrown_LogsWarningAndDoesNotThrow()
+    public async Task AmbientLockHandle_DisposeAsyncWhenExceptionThrown_LogsWarningAndDoesNotThrow()
     {
         var conn = new FakeDbConnection();
         var deleteFailed = false;
@@ -486,7 +490,7 @@ public sealed class SqliteDistributedLockProviderTests
     #region Timeout & Retry Backoff Tests
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_ImmediateSuccess_ReturnsHandle()
+    public async Task TryAcquireHandleAsync_WithTimeoutImmediateSuccess_ReturnsHandle()
     {
         var conn = new FakeDbConnection();
         var provider = new SqliteDistributedLockProvider(() => conn, _logger);
@@ -497,7 +501,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_ZeroTimeout_Success_ReturnsHandle()
+    public async Task TryAcquireHandleAsync_ZeroTimeoutSuccess_ReturnsHandle()
     {
         var conn = new FakeDbConnection();
         var provider = new SqliteDistributedLockProvider(() => conn, _logger);
@@ -508,7 +512,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_ZeroTimeout_WhenHeld_ReturnsTimeoutImmediately()
+    public async Task TryAcquireHandleAsync_ZeroTimeoutWhenHeld_ReturnsTimeoutImmediately()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteNonQueryAsyncHandler = (cmd, _) =>
@@ -528,7 +532,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_PreCanceledToken_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_WithTimeoutPreCanceledToken_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -643,7 +647,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_CanceledDuringLoop_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_WithTimeoutCanceledDuringLoop_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var provider = new SqliteDistributedLockProvider(
@@ -732,7 +736,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_RetriesUntilSuccess()
+    public async Task AcquireHandleAsync_DefaultScenario_RetriesUntilSuccess()
     {
         var attempts = 0;
         var provider = new SqliteDistributedLockProvider(
@@ -839,7 +843,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_WhenSuccessful_ReturnsDisposableResult()
+    public async Task TryAcquireAsync_WithTimeoutWhenSuccessful_ReturnsDisposableResult()
     {
         var conn = new FakeDbConnection();
         var provider = new SqliteDistributedLockProvider(() => conn, _logger);
@@ -851,7 +855,7 @@ public sealed class SqliteDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_WhenFailed_ReturnsFailureResult()
+    public async Task TryAcquireAsync_WithTimeoutWhenFailed_ReturnsFailureResult()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteNonQueryAsyncHandler = (cmd, _) =>
@@ -894,6 +898,38 @@ public sealed class SqliteDistributedLockProviderTests
         var result = await provider.AcquireAsync("disp-acq-precancel", cts.Token);
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be(DistributedLockErrors.Canceled.Code);
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithInfiniteTimeSpan_CallsAcquireHandleAsync()
+    {
+        var conn = new FakeDbConnection();
+        var provider = new SqliteDistributedLockProvider(() => conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-infinite", Timeout.InfiniteTimeSpan);
+
+        result.IsSuccess.Should().BeTrue();
+        await result.Value.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_DefaultScenario_ReturnsMonotonicFencingToken()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            if (cmd.CommandText.Contains("__distributed_lock_sequence"))
+            {
+                return Task.FromResult<object?>(42L);
+            }
+            return Task.FromResult<object?>(null);
+        };
+
+        var provider = new SqliteDistributedLockProvider(() => conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-fencing");
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.FencingToken.Should().Be(42L);
+        await result.Value.DisposeAsync();
     }
 
     #endregion

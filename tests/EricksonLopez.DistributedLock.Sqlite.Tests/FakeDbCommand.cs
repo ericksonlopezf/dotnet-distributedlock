@@ -35,10 +35,23 @@ public sealed class FakeDbCommand : DbCommand
     protected override Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken) =>
         throw new NotSupportedException();
 
-    public override int ExecuteNonQuery() => ExecuteNonQueryHandler?.Invoke(this) ?? 1;
+    private void EnsureActiveTransaction()
+    {
+        if (DbTransaction is FakeDbTransaction { IsCompleted: true })
+        {
+            throw new InvalidOperationException("This DbTransaction has completed; it is no longer usable.");
+        }
+    }
+
+    public override int ExecuteNonQuery()
+    {
+        EnsureActiveTransaction();
+        return ExecuteNonQueryHandler?.Invoke(this) ?? 1;
+    }
 
     public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
     {
+        EnsureActiveTransaction();
         if (ExecuteNonQueryAsyncHandler != null)
         {
             return ExecuteNonQueryAsyncHandler(this, cancellationToken);
@@ -50,10 +63,17 @@ public sealed class FakeDbCommand : DbCommand
         return Task.FromResult(1);
     }
 
-    public override object? ExecuteScalar() => ExecuteScalarHandler?.Invoke(this);
+    public override object? ExecuteScalar()
+    {
+        EnsureActiveTransaction();
+        return ExecuteScalarHandler?.Invoke(this);
+    }
 
-    public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken) =>
-        ExecuteScalarAsyncHandler != null ? ExecuteScalarAsyncHandler(this, cancellationToken) : Task.FromResult<object?>(null);
+    public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken)
+    {
+        EnsureActiveTransaction();
+        return ExecuteScalarAsyncHandler != null ? ExecuteScalarAsyncHandler(this, cancellationToken) : Task.FromResult<object?>(null);
+    }
 
     public override void Prepare() { }
 }

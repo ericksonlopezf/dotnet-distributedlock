@@ -30,14 +30,24 @@ public sealed class FakeDbCommand : DbCommand
 
     public override void Cancel() { }
 
+    private void EnsureActiveTransaction()
+    {
+        if (DbTransaction is FakeDbTransaction { IsCompleted: true })
+        {
+            throw new InvalidOperationException("This DbTransaction has completed; it is no longer usable.");
+        }
+    }
+
     public override int ExecuteNonQuery()
     {
+        EnsureActiveTransaction();
         SetDefaultOracleOutputParams();
         return ExecuteNonQueryHandler != null ? ExecuteNonQueryHandler(this) : 1;
     }
 
     public override async Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
     {
+        EnsureActiveTransaction();
         SetDefaultOracleOutputParams();
         return ExecuteNonQueryAsyncHandler != null ? await ExecuteNonQueryAsyncHandler(this, cancellationToken) : 1;
     }

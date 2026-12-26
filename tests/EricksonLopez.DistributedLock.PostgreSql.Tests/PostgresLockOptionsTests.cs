@@ -9,7 +9,7 @@ namespace EricksonLopez.DistributedLock.PostgreSql.Tests;
 public sealed class PostgresLockOptionsTests
 {
     [Fact]
-    public void PostgresLockOptions_HasCorrectDefaults()
+    public void PostgresLockOptions_DefaultScenario_HasCorrectDefaults()
     {
         var options = new PostgresLockOptions();
 
@@ -21,7 +21,7 @@ public sealed class PostgresLockOptionsTests
     }
 
     [Fact]
-    public void PostgresLockOptions_AllowsCustomization()
+    public void PostgresLockOptions_DefaultScenario_AllowsCustomization()
     {
         var options = new PostgresLockOptions
         {

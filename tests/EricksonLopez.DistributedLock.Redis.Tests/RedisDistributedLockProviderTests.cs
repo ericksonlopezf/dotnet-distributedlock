@@ -59,7 +59,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Do<RedisKey>(k => capturedKey = k),
             Arg.Any<RedisValue>(),
             Arg.Do<TimeSpan?>(e => capturedExpiry = e),
-            Arg.Any<When>()).Returns(Task.FromResult(true));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
 
         var options = new RedisLockOptions
         {
@@ -96,7 +97,7 @@ public sealed class RedisDistributedLockProviderTests
     [InlineData("")]
     [InlineData(" ")]
     [InlineData(null)]
-    public async Task TryAcquireAsync_WithTimeout_InvalidResourceId_ThrowsArgumentException(string? resourceId)
+    public async Task TryAcquireAsync_WithTimeoutInvalidResourceId_ThrowsArgumentException(string? resourceId)
     {
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var act = () => provider.TryAcquireAsync(resourceId!, TimeSpan.FromSeconds(5));
@@ -104,7 +105,7 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_NegativeTimeout_ThrowsArgumentOutOfRangeException()
+    public async Task TryAcquireAsync_WithTimeoutNegativeTimeout_ThrowsArgumentOutOfRangeException()
     {
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var act = () => provider.TryAcquireAsync("res-1", TimeSpan.FromSeconds(-1));
@@ -137,7 +138,7 @@ public sealed class RedisDistributedLockProviderTests
     [InlineData("")]
     [InlineData(" ")]
     [InlineData(null)]
-    public async Task TryAcquireHandleAsync_WithTimeout_InvalidResourceId_ThrowsArgumentException(string? resourceId)
+    public async Task TryAcquireHandleAsync_WithTimeoutInvalidResourceId_ThrowsArgumentException(string? resourceId)
     {
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var act = () => provider.TryAcquireHandleAsync(resourceId!, TimeSpan.FromSeconds(5));
@@ -145,7 +146,7 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_NegativeTimeout_ThrowsArgumentOutOfRangeException()
+    public async Task TryAcquireHandleAsync_WithTimeoutNegativeTimeout_ThrowsArgumentOutOfRangeException()
     {
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var act = () => provider.TryAcquireHandleAsync("res-neg", TimeSpan.FromMilliseconds(-10));
@@ -181,7 +182,7 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_PreCanceled_ReturnsCanceledResult()
+    public async Task TryAcquireAsync_WithTimeoutPreCanceled_ReturnsCanceledResult()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -207,7 +208,7 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_PreCanceled_ReturnsCanceledResult()
+    public async Task TryAcquireHandleAsync_WithTimeoutPreCanceled_ReturnsCanceledResult()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -256,11 +257,14 @@ public sealed class RedisDistributedLockProviderTests
         RedisValue capturedToken = default;
         When capturedWhen = default;
 
+        CommandFlags capturedFlags = default;
+
         _database.StringSetAsync(
             Arg.Do<RedisKey>(k => capturedKey = k),
             Arg.Do<RedisValue>(v => capturedToken = v),
             Arg.Any<TimeSpan?>(),
-            Arg.Do<When>(w => capturedWhen = w)).Returns(Task.FromResult(true));
+            Arg.Do<When>(w => capturedWhen = w),
+            Arg.Do<CommandFlags>(f => capturedFlags = f)).Returns(Task.FromResult(true));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.TryAcquireHandleAsync("invoice-100");
@@ -269,6 +273,7 @@ public sealed class RedisDistributedLockProviderTests
         capturedKey.ToString().Should().Be("lock:invoice-100");
         capturedToken.ToString()!.Length.Should().Be(32);
         capturedWhen.Should().Be(When.NotExists);
+        capturedFlags.Should().Be(CommandFlags.DemandMaster);
 
         result.Value.ResourceId.Should().Be("invoice-100");
         await result.Value.DisposeAsync();
@@ -281,7 +286,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(false));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(false));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.TryAcquireHandleAsync("already-held-res");
@@ -299,7 +305,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns<Task<bool>>(_ =>
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns<Task<bool>>(_ =>
         {
             cts.Cancel();
             throw new OperationCanceledException(cts.Token);
@@ -313,13 +320,15 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
+    [Obsolete("Exercises StackExchange.Redis legacy overload signature mocked via NSubstitute.")]
     public async Task TryAcquireHandleAsync_WhenUnexpectedExceptionThrown_Rethrows()
     {
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).ThrowsAsync(new RedisServerException("CLUSTERDOWN The cluster is down"));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).ThrowsAsync(new RedisServerException("CLUSTERDOWN The cluster is down"));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var act = () => provider.TryAcquireHandleAsync("cluster-down-res");
@@ -334,7 +343,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(true));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.TryAcquireAsync("disp-succ-res");
@@ -351,7 +361,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(false));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(false));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.TryAcquireAsync("disp-fail-res");
@@ -365,13 +376,14 @@ public sealed class RedisDistributedLockProviderTests
     #region Timeout & Retry Tests
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_ImmediateSuccess_ReturnsWithoutWaiting()
+    public async Task TryAcquireHandleAsync_WithTimeoutImmediateSuccess_ReturnsWithoutWaiting()
     {
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(true));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.TryAcquireHandleAsync("immediate-timeout-succ", TimeSpan.FromSeconds(5));
@@ -388,7 +400,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(_ =>
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(_ =>
         {
             attempts++;
             return Task.FromResult(attempts >= 2);
@@ -411,13 +424,14 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_NeverSucceeds_ReturnsTimeout()
+    public async Task TryAcquireHandleAsync_WithTimeoutNeverSucceeds_ReturnsTimeout()
     {
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(false));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(false));
 
         var provider = new RedisDistributedLockProvider(
             _multiplexer,
@@ -435,13 +449,14 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_ZeroTimeout_ReturnsTimeoutImmediately()
+    public async Task TryAcquireHandleAsync_WithTimeoutZeroTimeout_ReturnsTimeoutImmediately()
     {
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(false));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(false));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.TryAcquireHandleAsync("zero-timeout-res", TimeSpan.Zero);
@@ -451,7 +466,7 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_CanceledDuringPollingDelay_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_WithTimeoutCanceledDuringPollingDelay_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var attempts = 0;
@@ -460,7 +475,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(_ =>
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(_ =>
         {
             attempts++;
             cts.Cancel();
@@ -483,14 +499,15 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_ZeroRetryInterval_UsesDefaultFiftyMs()
+    public async Task TryAcquireHandleAsync_WithTimeoutZeroRetryInterval_UsesDefaultFiftyMs()
     {
         var attempts = 0;
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(_ =>
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(_ =>
         {
             attempts++;
             return Task.FromResult(attempts >= 2);
@@ -511,13 +528,14 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_WhenSuccessful_ReturnsDisposable()
+    public async Task TryAcquireAsync_WithTimeoutWhenSuccessful_ReturnsDisposable()
     {
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(true));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.TryAcquireAsync("disp-timeout-succ", TimeSpan.FromSeconds(5));
@@ -527,19 +545,54 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_WhenFails_ReturnsFailureResult()
+    public async Task TryAcquireAsync_WithTimeoutWhenFails_ReturnsFailureResult()
     {
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(false));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(false));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.TryAcquireAsync("disp-timeout-fail", TimeSpan.FromMilliseconds(20));
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
+    }
+
+    [Fact]
+    public async Task TryAcquireAsync_WithInfiniteTimeoutWhenSuccessful_ReturnsSuccess()
+    {
+        _database.StringSetAsync(
+            Arg.Any<RedisKey>(),
+            Arg.Any<RedisValue>(),
+            Arg.Any<TimeSpan?>(),
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
+
+        var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
+        var result = await provider.TryAcquireAsync("infinite-timeout-res", Timeout.InfiniteTimeSpan);
+
+        result.IsSuccess.Should().BeTrue();
+        await result.Value.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithInfiniteTimeoutWhenSuccessful_ReturnsSuccess()
+    {
+        _database.StringSetAsync(
+            Arg.Any<RedisKey>(),
+            Arg.Any<RedisValue>(),
+            Arg.Any<TimeSpan?>(),
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
+
+        var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
+        var result = await provider.TryAcquireHandleAsync("infinite-handle-timeout-res", Timeout.InfiniteTimeSpan);
+
+        result.IsSuccess.Should().BeTrue();
+        await result.Value.DisposeAsync();
     }
 
     #endregion
@@ -553,7 +606,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(true));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.AcquireHandleAsync("acq-handle-succ");
@@ -563,14 +617,15 @@ public sealed class RedisDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_RetriesUntilSuccess()
+    public async Task AcquireHandleAsync_DefaultScenario_RetriesUntilSuccess()
     {
         var attempts = 0;
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(_ =>
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(_ =>
         {
             attempts++;
             return Task.FromResult(attempts >= 2);
@@ -601,7 +656,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(_ =>
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(_ =>
         {
             cts.Cancel();
             return Task.FromResult(false);
@@ -630,7 +686,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(_ =>
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(_ =>
         {
             attempts++;
             return Task.FromResult(attempts >= 2);
@@ -659,7 +716,8 @@ public sealed class RedisDistributedLockProviderTests
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(true));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
 
         var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
         var result = await provider.AcquireAsync("acq-async-succ");
@@ -686,48 +744,51 @@ public sealed class RedisDistributedLockProviderTests
     #region IDistributedLockProvider Default Methods Tests
 
     [Fact]
-    public async Task DefaultInterfaceMethods_AcquireAsyncWithTimeout_WhenSuccessful_ReturnsDisposable()
+    public async Task DefaultInterfaceMethodsAcquireAsyncWithTimeout_WhenSuccessful_ReturnsDisposable()
     {
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(true));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
 
-        IDistributedLockProvider provider = new RedisDistributedLockProvider(_multiplexer, _logger);
-        var result = await provider.AcquireAsync("def-acq-timeout", TimeSpan.FromSeconds(5));
+        var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
+        var result = await ((IDistributedLockProvider)provider).AcquireAsync("def-acq-timeout", TimeSpan.FromSeconds(5));
 
         result.IsSuccess.Should().BeTrue();
         await result.Value.DisposeAsync();
     }
 
     [Fact]
-    public async Task DefaultInterfaceMethods_AcquireHandleAsyncWithTimeout_WhenSuccessful_ReturnsHandle()
+    public async Task DefaultInterfaceMethodsAcquireHandleAsyncWithTimeout_WhenSuccessful_ReturnsHandle()
     {
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(true));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(true));
 
-        IDistributedLockProvider provider = new RedisDistributedLockProvider(_multiplexer, _logger);
-        var result = await provider.AcquireHandleAsync("def-acq-handle-timeout", TimeSpan.FromSeconds(5));
+        var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
+        var result = await ((IDistributedLockProvider)provider).AcquireHandleAsync("def-acq-handle-timeout", TimeSpan.FromSeconds(5));
 
         result.IsSuccess.Should().BeTrue();
         await result.Value.DisposeAsync();
     }
 
     [Fact]
-    public async Task DefaultInterfaceMethods_AcquireHandleAsyncWithTimeout_WhenFails_ReturnsFailureResult()
+    public async Task DefaultInterfaceMethodsAcquireHandleAsyncWithTimeout_WhenFails_ReturnsFailureResult()
     {
         _database.StringSetAsync(
             Arg.Any<RedisKey>(),
             Arg.Any<RedisValue>(),
             Arg.Any<TimeSpan?>(),
-            Arg.Any<When>()).Returns(Task.FromResult(false));
+            Arg.Any<When>(),
+            Arg.Any<CommandFlags>()).Returns(Task.FromResult(false));
 
-        IDistributedLockProvider provider = new RedisDistributedLockProvider(_multiplexer, _logger);
-        var result = await provider.AcquireHandleAsync("def-acq-handle-timeout-fail", TimeSpan.FromMilliseconds(10));
+        var provider = new RedisDistributedLockProvider(_multiplexer, _logger);
+        var result = await ((IDistributedLockProvider)provider).AcquireHandleAsync("def-acq-handle-timeout-fail", TimeSpan.FromMilliseconds(10));
 
         result.IsFailure.Should().BeTrue();
     }

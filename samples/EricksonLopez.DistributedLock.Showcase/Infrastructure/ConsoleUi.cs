@@ -3,9 +3,6 @@ using System;
 
 namespace EricksonLopez.DistributedLock.Showcase.Infrastructure;
 
-/// <summary>
-/// Provides formatted console output for the Showcase application.
-/// </summary>
 public static class ConsoleUi
 {
     public static void PrintBanner()

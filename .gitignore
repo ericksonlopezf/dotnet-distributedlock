@@ -48,8 +48,9 @@ aot-output/
 # =============================================================================
 # Exclude signing keys and private certificates
 *.snk
-!public.snk
+!EricksonLopez.snk
 *.pfx
+.agents/
 *.p12
 *.key
 *.pem

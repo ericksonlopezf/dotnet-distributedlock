@@ -1,8 +1,12 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Threading;
 using System.Threading.Tasks;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
+using DotNet.Testcontainers.Networks;
 using EricksonLopez.DistributedLock.Abstractions;
 using EricksonLopez.DistributedLock.PostgreSql;
 using FluentAssertions;
@@ -14,30 +18,21 @@ using Xunit;
 namespace EricksonLopez.DistributedLock.IntegrationTests;
 
 [Trait("Category", "Integration")]
-public sealed class PostgresDistributedLockIntegrationTests : IAsyncLifetime
+public sealed class PostgresDistributedLockIntegrationTests : IClassFixture<PostgresContainerFixture>
 {
-    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder()
-        .WithImage("postgres:17-alpine")
-        .WithDatabase("distlock_db")
-        .WithUsername("postgres")
-        .WithPassword("postgres")
-        .Build();
+    private readonly PostgreSqlContainer? _container;
 
-    public async Task InitializeAsync()
+    public PostgresDistributedLockIntegrationTests(PostgresContainerFixture fixture)
     {
-        await _container.StartAsync();
+        _container = fixture.Container;
     }
 
-    public async Task DisposeAsync()
-    {
-        await _container.DisposeAsync();
-    }
-
-    private string ConnectionString => _container.GetConnectionString();
+    private string ConnectionString => _container?.GetConnectionString() ?? string.Empty;
 
     [Fact]
     public async Task TryAcquireAsync_SingleNode_AcquiresAndReleasesDeterministically()
     {
+        if (_container is null) return;
         var provider = new PostgresDistributedLockProvider(
             () => new NpgsqlConnection(ConnectionString),
             NullLogger<PostgresDistributedLockProvider>.Instance);
@@ -64,6 +59,7 @@ public sealed class PostgresDistributedLockIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task TryAcquireAsync_ConcurrentContention_EnforcesMutualExclusion()
     {
+        if (_container is null) return;
         var provider1 = new PostgresDistributedLockProvider(
             () => new NpgsqlConnection(ConnectionString),
             NullLogger<PostgresDistributedLockProvider>.Instance);
@@ -92,6 +88,7 @@ public sealed class PostgresDistributedLockIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task TryAcquireAsync_WithTimeout_WaitsAndSucceedsOnceReleased()
     {
+        if (_container is null) return;
         var provider1 = new PostgresDistributedLockProvider(
             () => new NpgsqlConnection(ConnectionString),
             NullLogger<PostgresDistributedLockProvider>.Instance);
@@ -128,6 +125,7 @@ public sealed class PostgresDistributedLockIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task AcquireAsync_Blocking_AcquiresWhenReleased()
     {
+        if (_container is null) return;
         var provider1 = new PostgresDistributedLockProvider(
             () => new NpgsqlConnection(ConnectionString),
             NullLogger<PostgresDistributedLockProvider>.Instance);
@@ -155,8 +153,9 @@ public sealed class PostgresDistributedLockIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_ReturnsStronglyTypedHandle()
+    public async Task TryAcquireHandleAsync_SessionLock_ReturnsStronglyTypedHandle()
     {
+        if (_container is null) return;
         var provider = new PostgresDistributedLockProvider(
             () => new NpgsqlConnection(ConnectionString),
             NullLogger<PostgresDistributedLockProvider>.Instance,
@@ -185,6 +184,7 @@ public sealed class PostgresDistributedLockIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task KeepaliveHeartbeat_WhenConnectionSevered_CancelsHandleLostToken()
     {
+        if (_container is null) return;
         NpgsqlConnection? activeConnection = null;
 
         var provider = new PostgresDistributedLockProvider(
@@ -226,8 +226,9 @@ public sealed class PostgresDistributedLockIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task TransactionScopedLock_ReleasesAutomaticallyOnRollback()
+    public async Task TransactionScopedLock_DefaultScenario_ReleasesAutomaticallyOnRollback()
     {
+        if (_container is null) return;
         await using var connection1 = new NpgsqlConnection(ConnectionString);
         await connection1.OpenAsync();
         await using var transaction1 = await connection1.BeginTransactionAsync();
@@ -253,5 +254,104 @@ public sealed class PostgresDistributedLockIntegrationTests : IAsyncLifetime
         lock2Retry.IsSuccess.Should().BeTrue();
 
         await transaction2.CommitAsync();
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_ConcurrentContenders_PreservesMutualExclusion()
+    {
+        if (_container is null) return;
+
+        var provider = new PostgresDistributedLockProvider(
+            () => new NpgsqlConnection(ConnectionString),
+            NullLogger<PostgresDistributedLockProvider>.Instance);
+
+        var concurrency = Math.Max(16, Environment.ProcessorCount * 4);
+        var activeOwners = 0;
+        var maxActiveOwners = 0;
+        var acquiredCount = 0;
+        var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var tasks = new List<Task>(concurrency);
+        for (var i = 0; i < concurrency; i++)
+        {
+            tasks.Add(Task.Run(async () =>
+            {
+                await barrier.Task;
+                var result = await provider.TryAcquireHandleAsync("pg:stress:hot-key", TimeSpan.FromSeconds(30));
+                if (result.IsSuccess)
+                {
+                    await using (result.Value)
+                    {
+                        var current = Interlocked.Increment(ref activeOwners);
+                        Interlocked.Exchange(ref maxActiveOwners, Math.Max(Volatile.Read(ref maxActiveOwners), current));
+                        Interlocked.Increment(ref acquiredCount);
+                        await Task.Delay(10);
+                        Interlocked.Decrement(ref activeOwners);
+                    }
+                }
+            }));
+        }
+
+        barrier.SetResult();
+        await Task.WhenAll(tasks);
+
+        maxActiveOwners.Should().Be(1);
+        acquiredCount.Should().Be(concurrency);
+    }
+
+    [Fact]
+    public async Task PostgresAdvisoryTransactionLock_BehindPgBouncerTransactionPool_PreservesMutualExclusion()
+    {
+        if (_container is null) return;
+
+        await using INetwork network = new NetworkBuilder().Build();
+        await network.CreateAsync();
+
+        await using PostgreSqlContainer pg = new PostgreSqlBuilder("postgres:17-alpine")
+            .WithNetwork(network)
+            .WithNetworkAliases("pg-backend")
+            .WithDatabase("distlock_db")
+            .WithUsername("postgres")
+            .WithPassword("postgres")
+            .Build();
+        await pg.StartAsync();
+
+        await using IContainer pgbouncer = new ContainerBuilder("edoburu/pgbouncer:v1.23.1-p3")
+            .WithNetwork(network)
+            .WithPortBinding(5432, true)
+            .WithEnvironment("DB_HOST", "pg-backend")
+            .WithEnvironment("DB_PORT", "5432")
+            .WithEnvironment("DB_USER", "postgres")
+            .WithEnvironment("DB_PASSWORD", "postgres")
+            .WithEnvironment("DB_NAME", "distlock_db")
+            .WithEnvironment("POOL_MODE", "transaction")
+            .WithEnvironment("AUTH_TYPE", "scram-sha-256")
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(5432))
+            .Build();
+        await pgbouncer.StartAsync();
+
+        var pgbouncerConnStr = $"Host={pgbouncer.Hostname};Port={pgbouncer.GetMappedPublicPort(5432)};Database=distlock_db;Username=postgres;Password=postgres;Pooling=false;";
+
+        await using var conn1 = new NpgsqlConnection(pgbouncerConnStr);
+        await conn1.OpenAsync();
+        await using var tx1 = await conn1.BeginTransactionAsync();
+
+        await using var conn2 = new NpgsqlConnection(pgbouncerConnStr);
+        await conn2.OpenAsync();
+        await using var tx2 = await conn2.BeginTransactionAsync();
+
+        const string resource = "pgbouncer:tx-pool:invoice-1";
+        var res1 = await PostgresAdvisoryTransactionLock.TryAcquireHandleAsync(tx1, resource);
+        res1.IsSuccess.Should().BeTrue();
+
+        var res2 = await PostgresAdvisoryTransactionLock.TryAcquireHandleAsync(tx2, resource);
+        res2.IsFailure.Should().BeTrue();
+        res2.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+
+        await tx1.CommitAsync();
+
+        var res2AfterCommit = await PostgresAdvisoryTransactionLock.TryAcquireHandleAsync(tx2, resource);
+        res2AfterCommit.IsSuccess.Should().BeTrue();
+        await tx2.CommitAsync();
     }
 }

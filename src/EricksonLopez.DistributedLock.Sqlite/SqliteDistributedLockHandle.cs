@@ -1,11 +1,9 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using System.Buffers;
-using System.Buffers.Binary;
 using System.Data;
 using System.Data.Common;
-using System.Security.Cryptography;
-using System.Text;
+using System.Diagnostics;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
@@ -17,10 +15,12 @@ namespace EricksonLopez.DistributedLock.Sqlite;
 /// Represents an acquired distributed lock backed by a SQLite database table.
 /// </summary>
 /// <remarks>
-/// Releases the acquired SQLite lock record and closes the underlying database connection upon disposal.
+/// Releases the acquired SQLite lock record using atomic owner compare-and-delete and closes the underlying database connection upon disposal.
 /// </remarks>
 public sealed class SqliteDistributedLockHandle : IDistributedLockHandle
 {
+    private const string ProviderTag = "sqlite";
+
     private readonly DbConnection _connection;
     private readonly string _resourceId;
     private readonly long _lockId;
@@ -31,6 +31,7 @@ public sealed class SqliteDistributedLockHandle : IDistributedLockHandle
     private readonly TimeSpan _lockTtl;
     private readonly CancellationTokenSource _handleLostCts = new();
     private readonly CancellationTokenSource _disposalCts = new();
+    private readonly long _holdStartTimestamp = Stopwatch.GetTimestamp();
     private readonly Task? _keepaliveTask;
     private int _isDisposed;
 
@@ -43,7 +44,7 @@ public sealed class SqliteDistributedLockHandle : IDistributedLockHandle
     /// <param name="logger">The logger used to record diagnostic and telemetry information.</param>
     /// <param name="commandTimeoutSeconds">The command timeout in seconds for lock queries.</param>
     /// <param name="fencingToken">An optional monotonic fencing token associated with the lock.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="resourceId"/>, <paramref name="ownerId"/>, or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="resourceId"/>, <paramref name="ownerId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
     public SqliteDistributedLockHandle(
         DbConnection connection,
         string resourceId,
@@ -66,7 +67,8 @@ public sealed class SqliteDistributedLockHandle : IDistributedLockHandle
     /// <param name="keepaliveCadence">The cadence for renewing the lock lease, or <see langword="null"/> to disable keepalive renewal.</param>
     /// <param name="commandTimeoutSeconds">The command timeout in seconds for lock queries.</param>
     /// <param name="fencingToken">An optional monotonic fencing token associated with the lock.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="resourceId"/>, <paramref name="ownerId"/>, or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="resourceId"/>, <paramref name="ownerId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="commandTimeoutSeconds"/> is negative or <paramref name="lockTtl"/> is non-positive.</exception>
     public SqliteDistributedLockHandle(
         DbConnection connection,
         string resourceId,
@@ -81,28 +83,16 @@ public sealed class SqliteDistributedLockHandle : IDistributedLockHandle
         _resourceId = resourceId ?? throw new ArgumentNullException(nameof(resourceId));
         _ownerId = ownerId ?? throw new ArgumentNullException(nameof(ownerId));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        ArgumentOutOfRangeException.ThrowIfNegative(commandTimeoutSeconds);
+        if (lockTtl <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(lockTtl), lockTtl, "LockTtl must be greater than TimeSpan.Zero.");
+        }
+
         _commandTimeoutSeconds = commandTimeoutSeconds;
         _fencingToken = fencingToken;
         _lockTtl = lockTtl;
-
-        Span<byte> utf8Bytes = stackalloc byte[256];
-        byte[]? rented = null;
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-        Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
-        {
-            int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer[..count], hash);
-            _lockId = BinaryPrimitives.ReadInt64LittleEndian(hash);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
+        _lockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
 
         if (keepaliveCadence.HasValue && keepaliveCadence.Value > TimeSpan.Zero)
         {
@@ -129,59 +119,46 @@ public sealed class SqliteDistributedLockHandle : IDistributedLockHandle
         {
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (Interlocked.CompareExchange(ref _isDisposed, 0, 0) != 0)
-                {
-                    break;
-                }
-
                 if (_connection.State != ConnectionState.Open)
                 {
                     _logger.LogWarning("SQLite lock connection is no longer open for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
                     SafeCancelHandleLost();
-                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                     break;
                 }
 
                 try
                 {
-                    var ttlSeconds = Math.Max(1, (int)_lockTtl.TotalSeconds);
-                    await using var cmd = _connection.CreateCommand();
-                    cmd.CommandText = "UPDATE __distributed_locks SET expires_at = datetime('now', '+' || @TtlSeconds || ' seconds') WHERE resource_id = @ResourceId AND owner_id = @OwnerId;";
-                    cmd.CommandTimeout = _commandTimeoutSeconds;
-
-                    var pTtl = cmd.CreateParameter();
-                    pTtl.ParameterName = "@TtlSeconds";
-                    pTtl.Value = ttlSeconds;
-                    cmd.Parameters.Add(pTtl);
-
-                    var pRes = cmd.CreateParameter();
-                    pRes.ParameterName = "@ResourceId";
-                    pRes.Value = _resourceId;
-                    cmd.Parameters.Add(pRes);
-
-                    var pOwner = cmd.CreateParameter();
-                    pOwner.ParameterName = "@OwnerId";
-                    pOwner.Value = _ownerId;
-                    cmd.Parameters.Add(pOwner);
-
-                    var updated = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    var ttlSecondsFormatted = Math.Max(0.001, _lockTtl.TotalMilliseconds / 1000.0).ToString("F3", CultureInfo.InvariantCulture);
+                    var updated = await SqliteDistributedLockProvider.ExecuteNonQueryWithBusyRetryAsync(
+                        _connection,
+                        transaction: null,
+                        "UPDATE __distributed_locks SET expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', 'subsec', '+' || @TtlSeconds || ' seconds') WHERE resource_id = @ResourceId AND owner_id = @OwnerId AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', 'subsec');",
+                        _commandTimeoutSeconds,
+                        cmd =>
+                        {
+                            SqliteDistributedLockProvider.AddParameter(cmd, "@TtlSeconds", ttlSecondsFormatted);
+                            SqliteDistributedLockProvider.AddParameter(cmd, "@ResourceId", _resourceId);
+                            SqliteDistributedLockProvider.AddParameter(cmd, "@OwnerId", _ownerId);
+                        },
+                        cancellationToken).ConfigureAwait(false);
                     if (updated == 0)
                     {
                         _logger.LogWarning("SQLite lock renewal updated 0 rows for resource '{ResourceId}'. Lock was lost or preempted. Triggering HandleLostToken.", _resourceId);
                         SafeCancelHandleLost();
-                        DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                        DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                         break;
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    break;
+                    throw;
                 }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "SQLite lock renewal query failed for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
                     SafeCancelHandleLost();
-                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                     break;
                 }
             }
@@ -209,7 +186,13 @@ public sealed class SqliteDistributedLockHandle : IDistributedLockHandle
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Asynchronously stops the keepalive monitor, removes the SQLite lock lease row owned by this handle, and disposes the dedicated connection.
+    /// </summary>
+    /// <remarks>
+    /// Calling this method multiple times is safe and idempotent; subsequent calls complete immediately.
+    /// </remarks>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) lock release operation.</returns>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
@@ -236,28 +219,26 @@ public sealed class SqliteDistributedLockHandle : IDistributedLockHandle
         finally
         {
             _disposalCts.Dispose();
-            _handleLostCts.Dispose();
 
             try
             {
                 if (_connection.State == ConnectionState.Open)
                 {
-                    await using var command = _connection.CreateCommand();
-                    command.CommandText = "DELETE FROM __distributed_locks WHERE resource_id = @ResourceId AND owner_id = @OwnerId;";
-                    command.CommandTimeout = _commandTimeoutSeconds;
-
-                    var pRes = command.CreateParameter();
-                    pRes.ParameterName = "@ResourceId";
-                    pRes.Value = _resourceId;
-                    command.Parameters.Add(pRes);
-
-                    var pOwner = command.CreateParameter();
-                    pOwner.ParameterName = "@OwnerId";
-                    pOwner.Value = _ownerId;
-                    command.Parameters.Add(pOwner);
-
-                    await command.ExecuteNonQueryAsync().ConfigureAwait(false);
-                    _logger.LogInformation("Released SQLite lock for resource '{ResourceId}'.", _resourceId);
+                    await SqliteDistributedLockProvider.ExecuteNonQueryWithBusyRetryAsync(
+                        _connection,
+                        transaction: null,
+                        "DELETE FROM __distributed_locks WHERE resource_id = @ResourceId AND owner_id = @OwnerId;",
+                        _commandTimeoutSeconds,
+                        cmd =>
+                        {
+                            SqliteDistributedLockProvider.AddParameter(cmd, "@ResourceId", _resourceId);
+                            SqliteDistributedLockProvider.AddParameter(cmd, "@OwnerId", _ownerId);
+                        },
+                        CancellationToken.None).ConfigureAwait(false);
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                    {
+                        _logger.LogDebug("Released SQLite lock for resource '{ResourceId}'.", _resourceId);
+                    }
                 }
             }
             catch (Exception ex)
@@ -266,6 +247,7 @@ public sealed class SqliteDistributedLockHandle : IDistributedLockHandle
             }
             finally
             {
+                DistributedLockMetrics.RecordHoldDuration(_resourceId, DistributedLockMetrics.LockTypeSession, Stopwatch.GetElapsedTime(_holdStartTimestamp).TotalMilliseconds, ProviderTag);
                 await _connection.DisposeAsync().ConfigureAwait(false);
             }
         }

@@ -8,13 +8,14 @@ Thank you for utilizing **EricksonLopez.DistributedLock** in your .NET applicati
 
 Before opening an issue or inquiry, please consult the official technical documentation:
 
+- [**Official Library Portal**](https://ericksonlopez.dev/libraries/distributedlock/) — Official landing page, conceptual guides, and API reference on `ericksonlopez.dev`.
 - [**Quick Start Guide**](docs/quick-start.md) — 5-minute setup and minimal configuration.
 - [**Production Cookbook**](docs/cookbook.md) — 12 production recipes for common concurrency patterns.
 - [**API Reference**](docs/api-reference.md) — Complete specifications for all public contracts, options, and error models.
 - [**Architecture Guide**](docs/architecture.md) — State machines, sequence diagrams, and Clean Architecture layering.
 - [**Best Practices & Guidelines**](docs/best-practices.md) — PgBouncer configuration, connection pooling, and fencing tokens.
 - [**Troubleshooting & Diagnostic Runbook**](docs/troubleshooting.md) — Diagnosing timeouts, contention, and socket drop recovery.
-- [**Official Showcase Sample**](docs/showcase.md) — Executable console application with 11 progressive levels.
+- [**Official Showcase Sample**](docs/showcase.md) — Executable console application with 12 progressive levels (Levels 00 to 11).
 
 ---
 

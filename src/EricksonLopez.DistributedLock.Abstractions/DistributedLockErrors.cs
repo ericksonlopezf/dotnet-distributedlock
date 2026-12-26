@@ -35,4 +35,11 @@ public static class DistributedLockErrors
     public static readonly Error Canceled = Error.Failure(
         "DistributedLock.Canceled",
         "The distributed lock acquisition was canceled.");
+
+    /// <summary>
+    /// Represents a domain error indicating that the lock acquisition was aborted because the session was selected as a deadlock victim.
+    /// </summary>
+    public static readonly Error DeadlockVictim = Error.Conflict(
+        "DistributedLock.DeadlockVictim",
+        "The distributed lock request was aborted as a deadlock victim by the database lock manager.");
 }

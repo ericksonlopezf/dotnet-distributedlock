@@ -25,7 +25,7 @@ public sealed class IDistributedLockHandleTests
     }
 
     [Fact]
-    public async Task Handle_ExposesRequiredContractsAndDisposes()
+    public async Task Handle_DefaultScenario_ExposesRequiredContractsAndDisposes()
     {
         using var cts = new CancellationTokenSource();
         var handle = new TestLockHandle

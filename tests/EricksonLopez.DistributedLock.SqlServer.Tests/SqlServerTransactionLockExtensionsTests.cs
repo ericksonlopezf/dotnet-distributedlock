@@ -2,6 +2,8 @@
 using System;
 using System.Data;
 using System.Data.Common;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -9,6 +11,7 @@ using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
 using EricksonLopez.DistributedLock.SqlServer;
 using FluentAssertions;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Xunit;
@@ -140,16 +143,15 @@ public sealed class SqlServerTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task AcquireInTransactionAsync_WithDbConnection_ReturnsLockAlreadyHeldWhenCodeNegative()
+    public async Task AcquireInTransactionAsync_WithDbConnection_ThrowsInvalidOperationExceptionWhenCodeMinus999()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(-999);
 
         var tx = new FakeDbTransaction(conn);
-        var result = await tx.AcquireInTransactionAsync("order-checkout", NullLogger.Instance);
+        var act = () => tx.AcquireInTransactionAsync("order-checkout", NullLogger.Instance);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]
@@ -184,7 +186,7 @@ public sealed class SqlServerTransactionLockExtensionsTests
         var result = await ((IDbTransaction)syncTx).AcquireInTransactionAsync("sync-key", NullLogger.Instance);
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     [Fact]
@@ -306,5 +308,112 @@ public sealed class SqlServerTransactionLockExtensionsTests
 
         var act = () => transaction.AcquireInTransactionAsync("res-1", NullLogger.Instance);
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Transaction connection cannot be null.*");
+    }
+
+    [Fact]
+    public async Task TryAcquireInTransactionAsync_WithDeadlockMinus3_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(-3);
+
+        var tx = new FakeDbTransaction(conn);
+        var result = await tx.TryAcquireInTransactionAsync("tenant-deadlock", NullLogger.Instance);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task TryAcquireInTransactionAsync_WithSqlException1205_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (_, _) => throw CreateSqlException(1205);
+
+        var tx = new FakeDbTransaction(conn);
+        var result = await tx.TryAcquireInTransactionAsync("tenant-deadlock-ex", NullLogger.Instance);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task AcquireInTransactionAsync_WithDeadlockMinus3_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(-3);
+
+        var tx = new FakeDbTransaction(conn);
+        var result = await tx.AcquireInTransactionAsync("tenant-deadlock-acq", NullLogger.Instance);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task AcquireInTransactionAsync_WithSqlException1205_ReturnsDeadlockVictim()
+    {
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (_, _) => throw CreateSqlException(1205);
+
+        var tx = new FakeDbTransaction(conn);
+        var result = await tx.AcquireInTransactionAsync("tenant-deadlock-acq-ex", NullLogger.Instance);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    private static SqlException CreateSqlException(int errorNumber, string message = "Deadlock victim error 1205")
+    {
+        var errorCollectionType = typeof(SqlErrorCollection);
+        var errorCollection = (SqlErrorCollection)RuntimeHelpers.GetUninitializedObject(errorCollectionType);
+
+        var errorType = typeof(SqlError);
+        var ctors = errorType.GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance);
+        var ctor = ctors[0];
+        var parameters = ctor.GetParameters();
+        var args = new object?[parameters.Length];
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            if (parameters[i].Name?.Equals("infoNumber", StringComparison.OrdinalIgnoreCase) == true)
+                args[i] = errorNumber;
+            else if (parameters[i].ParameterType == typeof(string))
+                args[i] = message;
+            else if (parameters[i].ParameterType == typeof(int))
+                args[i] = errorNumber;
+            else if (parameters[i].ParameterType == typeof(byte))
+                args[i] = (byte)1;
+            else if (parameters[i].ParameterType == typeof(uint))
+                args[i] = 0u;
+            else
+                args[i] = null;
+        }
+
+        var errorInstance = ctor.Invoke(args);
+
+        var errorsField = errorCollectionType.GetField("errors", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? errorCollectionType.GetField("_errors", BindingFlags.NonPublic | BindingFlags.Instance);
+
+        if (errorsField is not null)
+        {
+            var list = (System.Collections.IList?)errorsField.GetValue(errorCollection);
+            if (list is null)
+            {
+                list = (System.Collections.IList)Activator.CreateInstance(errorsField.FieldType)!;
+                errorsField.SetValue(errorCollection, list);
+            }
+            list.Add(errorInstance);
+        }
+
+        var createMethod = typeof(SqlException).GetMethod(
+            "CreateException",
+            BindingFlags.NonPublic | BindingFlags.Static,
+            new[] { typeof(SqlErrorCollection), typeof(string) });
+
+        if (createMethod is not null)
+        {
+            return (SqlException)createMethod.Invoke(null, new object?[] { errorCollection, "16.0.1000" })!;
+        }
+
+        throw new InvalidOperationException("Could not create SqlException via reflection.");
     }
 }

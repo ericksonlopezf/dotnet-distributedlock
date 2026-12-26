@@ -24,16 +24,19 @@ public static class Recipe09_DeclarativeAttributeProcessor
         var method = typeof(OrderProcessingService).GetMethod(nameof(OrderProcessingService.ProcessOrderAsync));
         var lockAttr = method?.GetCustomAttribute<DistributedLockAttribute>();
 
+        // Note: For Native AOT deployments, prefer compile-time C# Source Generators over runtime reflection.
         if (lockAttr is not null)
         {
-            ConsoleUi.PrintInfo($"Attribute detected on {method!.Name}: Pattern='{lockAttr.ResourceKeyPattern}', Timeout={lockAttr.TimeoutSeconds}s");
+            ConsoleUi.PrintInfo($"Attribute detected on {method!.Name}: Pattern='{lockAttr.ResourceKeyPattern}', Timeout={lockAttr.TimeoutSeconds}s, Blocking={lockAttr.Blocking}");
             const string orderId = "ORD-777";
             var key = lockAttr.ResourceKeyPattern.Replace("{OrderId}", orderId, StringComparison.Ordinal);
 
-            var result = await provider.ExecuteWithLockAsync(key, async (ct) =>
-            {
-                await service.ProcessOrderAsync(orderId);
-            });
+            var result = !lockAttr.Blocking
+                ? await provider.ExecuteWithLockAsync(key, async (_) => await service.ProcessOrderAsync(orderId))
+                : await provider.ExecuteWithLockAsync(
+                    key,
+                    lockAttr.TimeoutSeconds > 0 ? TimeSpan.FromSeconds(lockAttr.TimeoutSeconds) : System.Threading.Timeout.InfiniteTimeSpan,
+                    async (_) => await service.ProcessOrderAsync(orderId));
 
             if (result.IsSuccess)
             {

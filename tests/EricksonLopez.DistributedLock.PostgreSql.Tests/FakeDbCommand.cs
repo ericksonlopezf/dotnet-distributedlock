@@ -31,15 +31,37 @@ public sealed class FakeDbCommand : DbCommand
 
     public override void Cancel() { }
 
-    public override int ExecuteNonQuery() => ExecuteNonQueryHandler != null ? ExecuteNonQueryHandler(this) : 1;
+    private void EnsureActiveTransaction()
+    {
+        if (DbTransaction is FakeDbTransaction { IsCompleted: true })
+        {
+            throw new InvalidOperationException("This DbTransaction has completed; it is no longer usable.");
+        }
+    }
 
-    public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken) =>
-        ExecuteNonQueryAsyncHandler != null ? ExecuteNonQueryAsyncHandler(this, cancellationToken) : ExecuteNonQueryHandler != null ? Task.FromResult(ExecuteNonQueryHandler(this)) : Task.FromResult(1);
+    public override int ExecuteNonQuery()
+    {
+        EnsureActiveTransaction();
+        return ExecuteNonQueryHandler != null ? ExecuteNonQueryHandler(this) : 1;
+    }
 
-    public override object? ExecuteScalar() => ExecuteScalarHandler != null ? ExecuteScalarHandler(this) : true;
+    public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
+    {
+        EnsureActiveTransaction();
+        return ExecuteNonQueryAsyncHandler != null ? ExecuteNonQueryAsyncHandler(this, cancellationToken) : ExecuteNonQueryHandler != null ? Task.FromResult(ExecuteNonQueryHandler(this)) : Task.FromResult(1);
+    }
 
-    public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken) =>
-        ExecuteScalarAsyncHandler != null ? ExecuteScalarAsyncHandler(this, cancellationToken) : Task.FromResult<object?>(true);
+    public override object? ExecuteScalar()
+    {
+        EnsureActiveTransaction();
+        return ExecuteScalarHandler != null ? ExecuteScalarHandler(this) : true;
+    }
+
+    public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken)
+    {
+        EnsureActiveTransaction();
+        return ExecuteScalarAsyncHandler != null ? ExecuteScalarAsyncHandler(this, cancellationToken) : Task.FromResult<object?>(true);
+    }
 
     public override void Prepare() { }
 

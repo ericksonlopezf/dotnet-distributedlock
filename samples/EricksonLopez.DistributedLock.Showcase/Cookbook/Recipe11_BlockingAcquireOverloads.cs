@@ -32,7 +32,7 @@ public static class Recipe11_BlockingAcquireOverloads
         var provider = sp.GetRequiredService<IDistributedLockProvider>();
         const string key = "jobs:monthly-report:run";
 
-        // -- 1. AcquireAsync(string, CancellationToken) -- wait until acquired (unbounded)
+        // 1. AcquireAsync(string, CancellationToken) -- wait until acquired (unbounded)
         ConsoleUi.PrintInfo("1. AcquireAsync(resourceId, ct) -- blocks until acquired (infinite wait)...");
         var acquireResult = await provider.AcquireAsync(key);
         if (acquireResult.IsSuccess)
@@ -50,7 +50,7 @@ public static class Recipe11_BlockingAcquireOverloads
             ConsoleUi.PrintWarning($"AcquireAsync cancelled: {acquireResult.Error.Code}");
         }
 
-        // -- 2. AcquireAsync(string, TimeSpan, CancellationToken) -- blocking with maximum timeout
+        // 2. AcquireAsync(string, TimeSpan, CancellationToken) -- blocking with maximum timeout
         ConsoleUi.PrintInfo("2. AcquireAsync(resourceId, timeout, ct) -- blocks until acquired or timeout expires...");
         var retainerResult = await provider.TryAcquireAsync(key);
         if (retainerResult.IsSuccess)
@@ -64,7 +64,7 @@ public static class Recipe11_BlockingAcquireOverloads
             await retainerResult.Value.DisposeAsync();
         }
 
-        // -- 3. AcquireHandleAsync(string, CancellationToken) -- blocking handle without timeout
+        // 3. AcquireHandleAsync(string, CancellationToken) -- blocking handle without timeout
         ConsoleUi.PrintInfo("3. AcquireHandleAsync(resourceId, ct) -- acquires IDistributedLockHandle in blocking mode...");
         var handleResult = await provider.AcquireHandleAsync(key);
         if (handleResult.IsSuccess)
@@ -81,7 +81,7 @@ public static class Recipe11_BlockingAcquireOverloads
             ConsoleUi.PrintSuccess("Handle released via DisposeAsync().");
         }
 
-        // -- 4. AcquireHandleAsync(string, TimeSpan, CancellationToken) -- handle with timeout
+        // 4. AcquireHandleAsync(string, TimeSpan, CancellationToken) -- handle with timeout
         ConsoleUi.PrintInfo("4. AcquireHandleAsync(resourceId, timeout, ct) -- acquires handle or timeout expires...");
         var retainerHandle = await provider.TryAcquireAsync(key);
         if (retainerHandle.IsSuccess)
@@ -94,7 +94,7 @@ public static class Recipe11_BlockingAcquireOverloads
             await retainerHandle.Value.DisposeAsync();
         }
 
-        // -- 5. ExecuteWithLockAsync(string, TimeSpan, Func<ct, Task>) -- third overload
+        // 5. ExecuteWithLockAsync(string, TimeSpan, Func<ct, Task>) -- third overload
         ConsoleUi.PrintInfo("5. ExecuteWithLockAsync(resourceId, timeout, action) -- scope guard with bounded timeout...");
         var scopeResult = await provider.ExecuteWithLockAsync(
             key,

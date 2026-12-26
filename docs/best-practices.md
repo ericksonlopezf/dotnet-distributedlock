@@ -1,7 +1,7 @@
 # Best Practices & Operational Guidelines — EricksonLopez.DistributedLock
 
 > **Engineering Recommendations, Operational Patterns, and Resilience Practices for High-Availability Distributed Deployments**  
-> **Version**: 1.0.0 | **Ecosystem**: `EricksonLopez.*` | **Target Runtimes**: .NET 8.0, .NET 9.0, .NET 10.0
+> **Version**: 2.0.0 | **Ecosystem**: `EricksonLopez.*` | **Target Runtime**: .NET 10.0 LTS (`net10.0`)
 
 ---
 
@@ -29,20 +29,30 @@ Distributed locks are designed to coordinate atomic state transitions across a c
 ### Anti-Pattern: Holding Locks Across Slow External I/O
 ```csharp
 // ❌ ANTI-PATTERN: Holding distributed lock across slow external HTTP calls
-await using (var handle = (await provider.AcquireAsync("order:101")).Value)
+var badResult = await provider.AcquireAsync("order:101");
+if (badResult.IsSuccess)
 {
-    var paymentResponse = await httpClient.PostAsync("https://external-gateway.com/pay", ...); // 1500ms delay!
-    await UpdateOrderDatabaseAsync(paymentResponse);
+    await using (badResult.Value)
+    {
+        var paymentResponse = await httpClient.PostAsync("https://external-gateway.com/pay", content); // 1500ms delay!
+        await UpdateOrderDatabaseAsync(paymentResponse);
+    }
 }
 ```
 
 ### Best Practice: Narrowed Critical Section
 Fetch inputs, execute non-mutating validation, or perform external I/O *outside* the lock. Acquire the lock only for the final mutation and persistence:
 ```csharp
-// ✅ BEST PRACTICE: Isolate the lock strictly around the state mutation
-var preAuthToken = await httpClient.PostAsync("https://external-gateway.com/preauth", ...);
+// ✅ BEST PRACTICE: Isolate the lock strictly around the state mutation and check IsSuccess
+var preAuthToken = await httpClient.PostAsync("https://external-gateway.com/preauth", content);
 
-await using (var handle = (await provider.AcquireAsync("order:101")).Value)
+var lockResult = await provider.AcquireAsync("order:101");
+if (lockResult.IsFailure)
+{
+    return;
+}
+
+await using (lockResult.Value)
 {
     await UpdateOrderDatabaseAsync(preAuthToken);
 }

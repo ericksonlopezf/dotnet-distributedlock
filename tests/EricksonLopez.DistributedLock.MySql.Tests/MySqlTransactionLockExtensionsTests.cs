@@ -62,16 +62,15 @@ public sealed class MySqlTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_WithDbConnection_WhenResultNullOrDBNull_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireInTransactionAsync_WithDbConnectionWhenResultNullOrDBNull_ThrowsInvalidOperationException()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(DBNull.Value);
 
         var tx = new FakeDbTransaction(conn);
-        var result = await tx.TryAcquireInTransactionAsync("tenant-orders", NullLogger.Instance);
+        var act = () => tx.TryAcquireInTransactionAsync("tenant-orders", NullLogger.Instance);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]
@@ -181,7 +180,7 @@ public sealed class MySqlTransactionLockExtensionsTests
         capturedCmd.Should().NotBeNull();
         capturedCmd!.CommandText.Should().Contain("GET_LOCK");
         capturedCmd.Parameters["@Resource"].Value.Should().Be("order-checkout");
-        capturedCmd.Parameters["@Timeout"].Value.Should().Be(int.MaxValue);
+        capturedCmd.Parameters["@Timeout"].Value.Should().Be(300);
     }
 
     [Fact]
@@ -194,7 +193,7 @@ public sealed class MySqlTransactionLockExtensionsTests
         var result = await tx.AcquireInTransactionAsync("order-checkout", NullLogger.Instance);
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     [Fact]
@@ -217,7 +216,7 @@ public sealed class MySqlTransactionLockExtensionsTests
         capturedCmd!.CommandText.Should().Contain("GET_LOCK");
         ((IDbDataParameter)capturedCmd.Parameters["@Resource"]).ParameterName.Should().Be("@Resource");
         ((IDbDataParameter)capturedCmd.Parameters["@Resource"]).Value.Should().Be("sync-key");
-        ((IDbDataParameter)capturedCmd.Parameters["@Timeout"]).Value.Should().Be(int.MaxValue);
+        ((IDbDataParameter)capturedCmd.Parameters["@Timeout"]).Value.Should().Be(300);
     }
 
     [Fact]
@@ -230,7 +229,7 @@ public sealed class MySqlTransactionLockExtensionsTests
         var result = await ((IDbTransaction)syncTx).AcquireInTransactionAsync("sync-key", NullLogger.Instance);
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     [Fact]
@@ -262,12 +261,14 @@ public sealed class MySqlTransactionLockExtensionsTests
     {
         var conn = new FakeDbConnection();
         var releaseCount = 0;
-        conn.ExecuteNonQueryAsyncHandler = (_, _) =>
+        conn.ExecuteScalarAsyncHandler = (cmd, _) =>
         {
-            releaseCount++;
-            return Task.FromResult(1);
+            if (cmd.CommandText.Contains("RELEASE_LOCK"))
+            {
+                releaseCount++;
+            }
+            return Task.FromResult<object?>(1);
         };
-        conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(1);
 
         var tx = new FakeDbTransaction(conn);
         var result = await tx.TryAcquireInTransactionAsync("res-idemp", NullLogger.Instance);
@@ -279,7 +280,7 @@ public sealed class MySqlTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task MySqlTransactionLockHandle_DisposeAsync_WhenConnectionClosed_SkipsRelease()
+    public async Task MySqlTransactionLockHandle_DisposeAsyncWhenConnectionClosed_SkipsRelease()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(1);
@@ -295,11 +296,17 @@ public sealed class MySqlTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task MySqlTransactionLockHandle_DisposeAsync_WhenExceptionThrown_SwallowsGracefully()
+    public async Task MySqlTransactionLockHandle_DisposeAsyncWhenExceptionThrown_SwallowsGracefully()
     {
         var conn = new FakeDbConnection();
-        conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(1);
-        conn.ExecuteNonQueryAsyncHandler = (_, _) => throw new InvalidOperationException("Release failed");
+        conn.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            if (cmd.CommandText.Contains("RELEASE_LOCK"))
+            {
+                throw new InvalidOperationException("Release failed");
+            }
+            return Task.FromResult<object?>(1);
+        };
 
         var tx = new FakeDbTransaction(conn);
         var result = await tx.TryAcquireInTransactionAsync("res-err", NullLogger.Instance);
@@ -385,50 +392,47 @@ public sealed class MySqlTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_WithNonDbConnection_WhenResultIsDBNull_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireInTransactionAsync_WithNonDbConnectionWhenResultIsDBNull_ThrowsInvalidOperationException()
     {
         var conn = new FakeSyncConnection();
         conn.ExecuteScalarHandler = _ => DBNull.Value;
         var tx = new FakeSyncTransaction(conn);
 
-        var result = await tx.TryAcquireInTransactionAsync("tenant-orders", NullLogger.Instance);
+        var act = () => tx.TryAcquireInTransactionAsync("tenant-orders", NullLogger.Instance);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]
-    public async Task AcquireInTransactionAsync_WithDbConnection_WhenResultIsDBNull_ReturnsLockAlreadyHeld()
+    public async Task AcquireInTransactionAsync_WithDbConnectionWhenResultIsDBNull_ThrowsInvalidOperationException()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(DBNull.Value);
         var tx = new FakeDbTransaction(conn);
 
-        var result = await tx.AcquireInTransactionAsync("tenant-orders", NullLogger.Instance);
+        var act = () => tx.AcquireInTransactionAsync("tenant-orders", NullLogger.Instance);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]
-    public async Task AcquireInTransactionAsync_WithNonDbConnection_WhenResultIsDBNull_ReturnsLockAlreadyHeld()
+    public async Task AcquireInTransactionAsync_WithNonDbConnectionWhenResultIsDBNull_ThrowsInvalidOperationException()
     {
         var conn = new FakeSyncConnection();
         conn.ExecuteScalarHandler = _ => DBNull.Value;
         var tx = new FakeSyncTransaction(conn);
 
-        var result = await tx.AcquireInTransactionAsync("tenant-orders", NullLogger.Instance);
+        var act = () => tx.AcquireInTransactionAsync("tenant-orders", NullLogger.Instance);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]
-    public async Task MySqlTransactionLockHandle_DisposeAsync_WithNonDbConnection_ExecutesReleaseLock()
+    public async Task MySqlTransactionLockHandle_DisposeAsyncWithNonDbConnection_ExecutesReleaseLock()
     {
         var conn = new FakeSyncConnection();
         var executed = false;
-        conn.ExecuteNonQueryHandler = cmd =>
+        conn.ExecuteScalarHandler = cmd =>
         {
             if (cmd.CommandText.Contains("RELEASE_LOCK"))
             {
@@ -436,7 +440,6 @@ public sealed class MySqlTransactionLockExtensionsTests
             }
             return 1;
         };
-        conn.ExecuteScalarHandler = _ => 1;
         var tx = new FakeSyncTransaction(conn);
 
         var result = await tx.TryAcquireInTransactionAsync("res-sync-dispose", NullLogger.Instance);

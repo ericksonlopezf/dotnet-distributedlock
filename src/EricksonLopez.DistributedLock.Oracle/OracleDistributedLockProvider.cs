@@ -1,10 +1,10 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
 using System.Buffers;
-using System.Buffers.Binary;
-using System.Globalization;
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -13,26 +13,78 @@ using EricksonLopez.DistributedLock.Abstractions;
 using EricksonLopez.Result;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Oracle.ManagedDataAccess.Client;
 
 namespace EricksonLopez.DistributedLock.Oracle;
 
 /// <summary>
-/// Provides distributed locks backed by Oracle Database's DBMS_LOCK package.
+/// Provides distributed locks backed by Oracle Database's <c>DBMS_LOCK</c> package.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Consistency Boundary and Failure Model: Locks are serialized inside Oracle Database <c>DBMS_LOCK</c> on the
+/// connected database/RAC lock manager. Contention, timeout (status <c>1</c>), deadlock (status <c>2</c> or <c>ORA-00060</c>),
+/// cancellation, and connection drops surface via <see cref="DistributedLockErrors"/>. Monotonic fencing tokens are not emitted
+/// (<see cref="IDistributedLockHandle.FencingToken"/> is <see langword="null"/>).
+/// </para>
+/// <para>
+/// Uses <c>DBMS_LOCK.ALLOCATE_UNIQUE_AUTONOMOUS</c> so lock handle allocation runs inside an isolated autonomous
+/// transaction and never executes an implicit <c>COMMIT</c> on active user transactions.
+/// </para>
+/// <para>
+/// Catalog Retention Notice: Oracle stores allocated lock descriptors in <c>SYS.DBMS_LOCK_ALLOCATED</c>
+/// (default expiration 10 days). Prefer bounded or low-cardinality resource names on high-throughput Oracle systems
+/// to prevent <c>SYSTEM</c> tablespace growth.
+/// </para>
+/// <para>
+/// Lease and Session Semantics: Transaction-scoped locks set <c>release_on_commit =&gt; TRUE</c>; session locks
+/// remain held until <c>DBMS_LOCK.RELEASE</c> or session close, with optional keepalive probes (<c>SELECT 1 FROM DUAL</c>)
+/// canceling <see cref="IDistributedLockHandle.HandleLostToken"/> on session failure.
+/// </para>
+/// </remarks>
 public sealed class OracleDistributedLockProvider : IDistributedLockProvider
 {
+    internal const string ProviderTag = "oracle";
+    internal const int MaxWaitSeconds = 32767;
+
+    private readonly IDbTransaction? _transaction;
     private readonly IDbConnection? _connection;
     private readonly Func<DbConnection>? _connectionFactory;
     private readonly ILogger<OracleDistributedLockProvider> _logger;
     private readonly OracleLockOptions _options;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="OracleDistributedLockProvider"/> class using an existing database connection.
+    /// Initializes a new instance of the <see cref="OracleDistributedLockProvider"/> class using an active database transaction.
+    /// Locks acquired through this constructor specify <c>release_on_commit =&gt; TRUE</c> and release automatically on commit or rollback.
+    /// </summary>
+    /// <param name="transaction">The active database transaction used for transaction-scoped locks.</param>
+    /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
+    /// <param name="options">The configuration options for lock acquisition and keepalive.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The connection associated with <paramref name="transaction"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
+    public OracleDistributedLockProvider(
+        IDbTransaction transaction,
+        ILogger<OracleDistributedLockProvider> logger,
+        OracleLockOptions? options = null)
+    {
+        _transaction = transaction ?? throw new ArgumentNullException(nameof(transaction));
+        _connection = transaction.Connection ?? throw new ArgumentException("The transaction connection cannot be null.", nameof(transaction));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _options = options ?? new OracleLockOptions();
+        _options.Validate();
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OracleDistributedLockProvider"/> class using an existing ambient database connection.
+    /// Locks acquired through this constructor specify <c>release_on_commit =&gt; FALSE</c> and release explicitly via <c>DBMS_LOCK.RELEASE</c>
+    /// when the returned handle is disposed, leaving the caller-owned connection open.
     /// </summary>
     /// <param name="connection">The database connection used for ambient session locks.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="options">The configuration options for lock acquisition and keepalive.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connection"/> or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
     public OracleDistributedLockProvider(
         IDbConnection connection,
         ILogger<OracleDistributedLockProvider> logger,
@@ -41,6 +93,7 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
         _connection = connection ?? throw new ArgumentNullException(nameof(connection));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _options = options ?? new OracleLockOptions();
+        _options.Validate();
     }
 
     /// <summary>
@@ -49,7 +102,8 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
     /// <param name="connectionFactory">The delegate producing dedicated database connections per lock handle.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="options">The configuration options for lock acquisition and keepalive.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
     public OracleDistributedLockProvider(
         Func<DbConnection> connectionFactory,
         ILogger<OracleDistributedLockProvider> logger,
@@ -58,6 +112,7 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _options = options ?? new OracleLockOptions();
+        _options.Validate();
     }
 
     /// <summary>
@@ -66,7 +121,8 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
     /// <param name="connectionFactory">The delegate producing dedicated database connections per lock handle.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="options">The configuration options accessor.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
     public OracleDistributedLockProvider(
         Func<DbConnection> connectionFactory,
         ILogger<OracleDistributedLockProvider> logger,
@@ -81,12 +137,9 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
         CancellationToken cancellationToken = default)
     {
         var handleResult = await TryAcquireHandleAsync(resourceId, cancellationToken).ConfigureAwait(false);
-        if (handleResult.IsFailure)
-        {
-            return Result<IAsyncDisposable>.Failure(handleResult.Error);
-        }
-
-        return Result<IAsyncDisposable>.Success(handleResult.Value);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <inheritdoc />
@@ -96,12 +149,9 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
         CancellationToken cancellationToken = default)
     {
         var handleResult = await TryAcquireHandleAsync(resourceId, timeout, cancellationToken).ConfigureAwait(false);
-        if (handleResult.IsFailure)
-        {
-            return Result<IAsyncDisposable>.Failure(handleResult.Error);
-        }
-
-        return Result<IAsyncDisposable>.Success(handleResult.Value);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <inheritdoc />
@@ -110,30 +160,96 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
         CancellationToken cancellationToken = default)
     {
         var handleResult = await AcquireHandleAsync(resourceId, cancellationToken).ConfigureAwait(false);
-        if (handleResult.IsFailure)
-        {
-            return Result<IAsyncDisposable>.Failure(handleResult.Error);
-        }
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
+    }
 
-        return Result<IAsyncDisposable>.Success(handleResult.Value);
+    /// <summary>
+    /// Acquires a distributed lock for the specified resource, blocking until granted or timeout expires.
+    /// </summary>
+    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
+    /// <param name="timeout">The maximum duration to wait for the lock.</param>
+    /// <param name="cancellationToken">A token to cancel the asynchronous operation.</param>
+    /// <returns>A result containing an <see cref="IAsyncDisposable"/> handle if acquired; otherwise, the acquisition error.</returns>
+    public async Task<Result<IAsyncDisposable>> AcquireAsync(
+        string resourceId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        var handleResult = await AcquireHandleAsync(resourceId, timeout, cancellationToken).ConfigureAwait(false);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <inheritdoc />
-    public async Task<Result<IDistributedLockHandle>> TryAcquireHandleAsync(
+    public Task<Result<IDistributedLockHandle>> TryAcquireHandleAsync(
         string resourceId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
+        DistributedLockExtensions.ValidateResourceId(resourceId);
+        return ExecuteAcquireCoreAsync(resourceId, TimeSpan.Zero, isNonBlocking: true, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<Result<IDistributedLockHandle>> TryAcquireHandleAsync(
+        string resourceId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        DistributedLockExtensions.ValidateResourceId(resourceId);
+        DistributedLockExtensions.ValidateTimeout(timeout);
+
+        return ExecuteAcquireCoreAsync(resourceId, timeout, isNonBlocking: false, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<Result<IDistributedLockHandle>> AcquireHandleAsync(
+        string resourceId,
+        CancellationToken cancellationToken = default)
+    {
+        DistributedLockExtensions.ValidateResourceId(resourceId);
+        return ExecuteAcquireCoreAsync(resourceId, Timeout.InfiniteTimeSpan, isNonBlocking: false, cancellationToken);
+    }
+
+    /// <inheritdoc cref="IDistributedLockProvider.AcquireHandleAsync(string, TimeSpan, CancellationToken)" />
+    public Task<Result<IDistributedLockHandle>> AcquireHandleAsync(
+        string resourceId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+        => TryAcquireHandleAsync(resourceId, timeout, cancellationToken);
+
+    private string GetScopeTag()
+    {
+        if (_connectionFactory is not null)
+        {
+            return DistributedLockMetrics.LockTypeSession;
+        }
+
+        return _transaction is not null ? DistributedLockMetrics.LockTypeTransaction : DistributedLockMetrics.LockTypeAmbient;
+    }
+
+    private async Task<Result<IDistributedLockHandle>> ExecuteAcquireCoreAsync(
+        string resourceId,
+        TimeSpan timeout,
+        bool isNonBlocking,
+        CancellationToken cancellationToken)
+    {
+        var scopeTag = GetScopeTag();
         if (cancellationToken.IsCancellationRequested)
         {
+            DistributedLockMetrics.RecordAcquisition(resourceId, scopeTag, DistributedLockMetrics.StatusCanceled, ProviderTag);
             return DistributedLockErrors.Canceled;
         }
 
         var lockName = NormalizeLockName(resourceId);
+        var stopwatch = Stopwatch.StartNew();
 
         if (_connectionFactory is not null)
         {
             var connection = _connectionFactory();
+            var ownershipTransferred = false;
             try
             {
                 if (connection.State != ConnectionState.Open)
@@ -141,203 +257,160 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
                     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                var (status, lockHandle) = await ExecuteRequestLockAsync(connection, lockName, 0, releaseOnCommit: false, cancellationToken).ConfigureAwait(false);
-                if (status == 0)
+                var (status, lockHandle) = await ExecuteChunkedRequestAsync(connection, lockName, timeout, isNonBlocking, releaseOnCommit: false, stopwatch, cancellationToken).ConfigureAwait(false);
+                var elapsedMs = stopwatch.Elapsed.TotalMilliseconds;
+
+                if (IsAcquiredStatus(status))
                 {
+                    ownershipTransferred = true;
                     _logger.LogInformation("Successfully acquired Oracle session lock for resource '{ResourceId}'.", resourceId);
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                    DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
                     return Result<IDistributedLockHandle>.Success(
-                        new OracleDistributedLockHandle(connection, lockHandle, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
+                        new OracleDistributedLockHandle(connection, lockHandle!, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
                 }
 
-                _logger.LogWarning("Failed to acquire Oracle lock for resource '{ResourceId}'. Status: {Status}.", resourceId, status);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "already_held");
-                await connection.DisposeAsync().ConfigureAwait(false);
-                return DistributedLockErrors.LockAlreadyHeld;
+                var error = MapFailureStatus(status, resourceId, isNonBlocking, out var metricStatus);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, metricStatus, ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, metricStatus, elapsedMs, ProviderTag);
+                return error;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusCanceled, ProviderTag);
                 return DistributedLockErrors.Canceled;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Unexpected error acquiring Oracle lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "error");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusError, ProviderTag);
                 throw;
+            }
+            finally
+            {
+                if (!ownershipTransferred)
+                {
+                    await connection.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
 
+        if (_transaction is not null && _transaction.Connection is null)
+        {
+            throw new InvalidOperationException("The active database transaction has already been committed, rolled back, or disposed.");
+        }
+
+        var releaseOnCommit = _transaction is not null;
         try
         {
-            var (status, lockHandle) = await ExecuteRequestLockAsync(_connection!, lockName, 0, releaseOnCommit: true, cancellationToken).ConfigureAwait(false);
-            if (status == 0)
+            var (status, lockHandle) = await ExecuteChunkedRequestAsync(_connection!, lockName, timeout, isNonBlocking, releaseOnCommit, stopwatch, cancellationToken).ConfigureAwait(false);
+            var elapsedMs = stopwatch.Elapsed.TotalMilliseconds;
+
+            if (IsAcquiredStatus(status))
             {
-                _logger.LogInformation("Successfully acquired Oracle transaction lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "acquired");
-                return Result<IDistributedLockHandle>.Success(new OracleAmbientLockHandle(resourceId));
+                _logger.LogInformation("Successfully acquired Oracle {Scope} lock for resource '{ResourceId}'.", scopeTag, resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, scopeTag, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, scopeTag, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
+
+                IDistributedLockHandle handle = _transaction is not null
+                    ? new OracleTransactionLockHandle(resourceId)
+                    : new OracleAmbientSessionLockHandle(_connection!, lockHandle!, resourceId, _options.CommandTimeoutSeconds, _logger);
+
+                return Result<IDistributedLockHandle>.Success(handle);
             }
 
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "already_held");
-            return DistributedLockErrors.LockAlreadyHeld;
+            var error = MapFailureStatus(status, resourceId, isNonBlocking, out var metricStatus);
+            DistributedLockMetrics.RecordAcquisition(resourceId, scopeTag, metricStatus, ProviderTag);
+            DistributedLockMetrics.RecordWaitDuration(resourceId, scopeTag, metricStatus, elapsedMs, ProviderTag);
+            return error;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "canceled");
+            DistributedLockMetrics.RecordAcquisition(resourceId, scopeTag, DistributedLockMetrics.StatusCanceled, ProviderTag);
             return DistributedLockErrors.Canceled;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error acquiring Oracle {Scope} lock for resource '{ResourceId}'.", scopeTag, resourceId);
+            DistributedLockMetrics.RecordAcquisition(resourceId, scopeTag, DistributedLockMetrics.StatusError, ProviderTag);
+            throw;
         }
     }
 
-    /// <inheritdoc />
-    public async Task<Result<IDistributedLockHandle>> TryAcquireHandleAsync(
-        string resourceId,
-        TimeSpan timeout,
-        CancellationToken cancellationToken = default)
+    internal static bool IsAcquiredStatus(int status) => status is 0 or 4;
+
+    internal static Error MapFailureStatus(int status, string resourceId, bool isNonBlocking, out string metricStatus)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
-        if (timeout < TimeSpan.Zero)
+        switch (status)
         {
-            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be non-negative or zero.");
-        }
-
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return DistributedLockErrors.Canceled;
-        }
-
-        var lockName = NormalizeLockName(resourceId);
-        var timeoutSeconds = timeout.TotalSeconds > int.MaxValue
-            ? int.MaxValue
-            : (int)Math.Ceiling(timeout.TotalSeconds);
-
-        if (_connectionFactory is not null)
-        {
-            var connection = _connectionFactory();
-            try
-            {
-                if (connection.State != ConnectionState.Open)
+            case 1:
+                if (isNonBlocking)
                 {
-                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    metricStatus = DistributedLockMetrics.StatusAlreadyHeld;
+                    return DistributedLockErrors.LockAlreadyHeld;
                 }
 
-                var (status, lockHandle) = await ExecuteRequestLockAsync(connection, lockName, timeoutSeconds, releaseOnCommit: false, cancellationToken).ConfigureAwait(false);
-                if (status == 0)
-                {
-                    _logger.LogInformation("Successfully acquired Oracle session lock for resource '{ResourceId}' with timeout {Timeout}.", resourceId, timeout);
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
-                    return Result<IDistributedLockHandle>.Success(
-                        new OracleDistributedLockHandle(connection, lockHandle, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
-                }
-
-                _logger.LogWarning("Failed to acquire Oracle lock for resource '{ResourceId}' within timeout {Timeout}. Status: {Status}.", resourceId, timeout, status);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "timeout");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                metricStatus = DistributedLockMetrics.StatusTimeout;
                 return DistributedLockErrors.Timeout;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                await connection.DisposeAsync().ConfigureAwait(false);
-                return DistributedLockErrors.Canceled;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unexpected error acquiring Oracle lock with timeout for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "error");
-                await connection.DisposeAsync().ConfigureAwait(false);
-                throw;
-            }
-        }
 
-        try
-        {
-            var (status, lockHandle) = await ExecuteRequestLockAsync(_connection!, lockName, timeoutSeconds, releaseOnCommit: true, cancellationToken).ConfigureAwait(false);
-            if (status == 0)
-            {
-                _logger.LogInformation("Successfully acquired Oracle transaction lock for resource '{ResourceId}' with timeout {Timeout}.", resourceId, timeout);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "acquired");
-                return Result<IDistributedLockHandle>.Success(new OracleAmbientLockHandle(resourceId));
-            }
+            case 2:
+                metricStatus = DistributedLockMetrics.StatusDeadlockVictim;
+                return DistributedLockErrors.DeadlockVictim;
 
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "timeout");
-            return DistributedLockErrors.Timeout;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "canceled");
-            return DistributedLockErrors.Canceled;
+            case 3:
+                throw new InvalidOperationException(
+                    $"Oracle DBMS_LOCK.REQUEST returned status 3 (parameter error) for resource '{resourceId}'.");
+
+            case 5:
+                throw new InvalidOperationException(
+                    $"Oracle DBMS_LOCK.REQUEST returned status 5 (illegal lock handle) for resource '{resourceId}'.");
+
+            default:
+                throw new InvalidOperationException(
+                    $"Oracle DBMS_LOCK.REQUEST returned unexpected status code {status} for resource '{resourceId}'.");
         }
     }
 
-    /// <inheritdoc />
-    public async Task<Result<IDistributedLockHandle>> AcquireHandleAsync(
-        string resourceId,
-        CancellationToken cancellationToken = default)
+    private async Task<(int Status, string? LockHandle)> ExecuteChunkedRequestAsync(
+        IDbConnection connection,
+        string lockName,
+        TimeSpan timeout,
+        bool isNonBlocking,
+        bool releaseOnCommit,
+        Stopwatch stopwatch,
+        CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
-        var lockName = NormalizeLockName(resourceId);
-
-        // In Oracle DBMS_LOCK, max timeout is 32767 seconds (~9.1 hours) or DBMS_LOCK.MAXWAIT (which is 32767)
-        const int maxWaitSeconds = 32767;
-
-        if (_connectionFactory is not null)
+        if (isNonBlocking || timeout == TimeSpan.Zero)
         {
-            var connection = _connectionFactory();
-            try
-            {
-                if (connection.State != ConnectionState.Open)
-                {
-                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-                }
-
-                var (status, lockHandle) = await ExecuteRequestLockAsync(connection, lockName, maxWaitSeconds, releaseOnCommit: false, cancellationToken).ConfigureAwait(false);
-                if (status == 0)
-                {
-                    _logger.LogInformation("Successfully acquired blocking Oracle session lock for resource '{ResourceId}'.", resourceId);
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
-                    return Result<IDistributedLockHandle>.Success(
-                        new OracleDistributedLockHandle(connection, lockHandle, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
-                }
-
-                _logger.LogWarning("Failed to acquire blocking Oracle lock for resource '{ResourceId}'. Status: {Status}.", resourceId, status);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "already_held");
-                await connection.DisposeAsync().ConfigureAwait(false);
-                return DistributedLockErrors.LockAlreadyHeld;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                await connection.DisposeAsync().ConfigureAwait(false);
-                return DistributedLockErrors.Canceled;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unexpected error acquiring blocking Oracle lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "error");
-                await connection.DisposeAsync().ConfigureAwait(false);
-                throw;
-            }
+            return await ExecuteRequestLockAsync(connection, lockName, 0, releaseOnCommit, cancellationToken).ConfigureAwait(false);
         }
 
-        try
+        var isInfinite = timeout == Timeout.InfiniteTimeSpan;
+        while (true)
         {
-            var (status, lockHandle) = await ExecuteRequestLockAsync(_connection!, lockName, maxWaitSeconds, releaseOnCommit: true, cancellationToken).ConfigureAwait(false);
-            if (status == 0)
+            int chunkSeconds;
+            if (isInfinite)
             {
-                _logger.LogInformation("Successfully acquired blocking Oracle transaction lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "acquired");
-                return Result<IDistributedLockHandle>.Success(new OracleAmbientLockHandle(resourceId));
+                chunkSeconds = MaxWaitSeconds;
+            }
+            else
+            {
+                var remaining = timeout - stopwatch.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    return (1, null);
+                }
+
+                chunkSeconds = Math.Max(1, (int)Math.Ceiling(Math.Min(remaining.TotalSeconds, MaxWaitSeconds)));
             }
 
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "already_held");
-            return DistributedLockErrors.LockAlreadyHeld;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "canceled");
-            return DistributedLockErrors.Canceled;
+            var chunkStart = Stopwatch.GetTimestamp();
+            var res = await ExecuteRequestLockAsync(connection, lockName, chunkSeconds, releaseOnCommit, cancellationToken).ConfigureAwait(false);
+            var chunkElapsed = Stopwatch.GetElapsedTime(chunkStart);
+            if (res.Status != 1 || chunkElapsed < TimeSpan.FromSeconds(chunkSeconds * 0.5))
+            {
+                return res;
+            }
         }
     }
 
@@ -356,42 +429,33 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
                 v_handle VARCHAR2(128);
                 v_res INTEGER;
             BEGIN
-                DBMS_LOCK.ALLOCATE_UNIQUE(:LockName, v_handle);
+                DBMS_LOCK.ALLOCATE_UNIQUE_AUTONOMOUS(:LockName, v_handle);
                 :OutHandle := v_handle;
                 v_res := DBMS_LOCK.REQUEST(v_handle, 6, :Timeout, {releaseOnCommitLiteral});
                 :OutStatus := v_res;
             END;
             """;
 
-        if (connection is DbConnection dbConnection)
+        var cmdTimeout = timeoutSeconds < 0 || timeoutSeconds >= int.MaxValue - 15
+            ? 0
+            : Math.Max(_options.CommandTimeoutSeconds, timeoutSeconds + 15);
+
+        if (connection is DbConnection dbConnection && (_transaction is null || _transaction is DbTransaction))
         {
             await using var cmd = dbConnection.CreateCommand();
+            if (_transaction is DbTransaction dbTran)
+            {
+                cmd.Transaction = dbTran;
+            }
+
             cmd.CommandText = sql;
-            cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+            cmd.CommandTimeout = cmdTimeout;
+            if (cmd is OracleCommand oracleCmd)
+            {
+                oracleCmd.BindByName = true;
+            }
 
-            var pName = cmd.CreateParameter();
-            pName.ParameterName = "LockName";
-            pName.Value = lockName;
-            cmd.Parameters.Add(pName);
-
-            var pTimeout = cmd.CreateParameter();
-            pTimeout.ParameterName = "Timeout";
-            pTimeout.Value = timeoutSeconds;
-            cmd.Parameters.Add(pTimeout);
-
-            var pOutHandle = cmd.CreateParameter();
-            pOutHandle.ParameterName = "OutHandle";
-            pOutHandle.Direction = ParameterDirection.Output;
-            pOutHandle.DbType = DbType.String;
-            pOutHandle.Size = 128;
-            cmd.Parameters.Add(pOutHandle);
-
-            var pOutStatus = cmd.CreateParameter();
-            pOutStatus.ParameterName = "OutStatus";
-            pOutStatus.Direction = ParameterDirection.Output;
-            pOutStatus.DbType = DbType.Int32;
-            cmd.Parameters.Add(pOutStatus);
-
+            BindRequestParameters(cmd, lockName, timeoutSeconds, out var pOutHandle, out var pOutStatus);
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
             var status = pOutStatus.Value is int s ? s : Convert.ToInt32(pOutStatus.Value, CultureInfo.InvariantCulture);
@@ -400,32 +464,19 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
         }
 
         using var syncCmd = connection.CreateCommand();
+        if (_transaction is not null)
+        {
+            syncCmd.Transaction = _transaction;
+        }
+
         syncCmd.CommandText = sql;
-        syncCmd.CommandTimeout = _options.CommandTimeoutSeconds;
+        syncCmd.CommandTimeout = cmdTimeout;
+        if (syncCmd is OracleCommand syncOracleCmd)
+        {
+            syncOracleCmd.BindByName = true;
+        }
 
-        var syncPName = syncCmd.CreateParameter();
-        syncPName.ParameterName = "LockName";
-        syncPName.Value = lockName;
-        syncCmd.Parameters.Add(syncPName);
-
-        var syncPTimeout = syncCmd.CreateParameter();
-        syncPTimeout.ParameterName = "Timeout";
-        syncPTimeout.Value = timeoutSeconds;
-        syncCmd.Parameters.Add(syncPTimeout);
-
-        var syncPOutHandle = syncCmd.CreateParameter();
-        syncPOutHandle.ParameterName = "OutHandle";
-        syncPOutHandle.Direction = ParameterDirection.Output;
-        syncPOutHandle.DbType = DbType.String;
-        syncPOutHandle.Size = 128;
-        syncCmd.Parameters.Add(syncPOutHandle);
-
-        var syncPOutStatus = syncCmd.CreateParameter();
-        syncPOutStatus.ParameterName = "OutStatus";
-        syncPOutStatus.Direction = ParameterDirection.Output;
-        syncPOutStatus.DbType = DbType.Int32;
-        syncCmd.Parameters.Add(syncPOutStatus);
-
+        BindRequestParameters(syncCmd, lockName, timeoutSeconds, out var syncPOutHandle, out var syncPOutStatus);
         syncCmd.ExecuteNonQuery();
 
         var syncStatus = syncPOutStatus.Value is int ss ? ss : Convert.ToInt32(syncPOutStatus.Value, CultureInfo.InvariantCulture);
@@ -433,72 +484,176 @@ public sealed class OracleDistributedLockProvider : IDistributedLockProvider
         return (syncStatus, syncHandle);
     }
 
-    private static bool IsAllHex64(string s)
+    private static void BindRequestParameters(
+        IDbCommand cmd,
+        string lockName,
+        int timeoutSeconds,
+        out IDbDataParameter pOutHandle,
+        out IDbDataParameter pOutStatus)
     {
-        if (s.Length != 64) return false;
-        foreach (var c in s)
-        {
-            if (!char.IsAsciiHexDigit(c)) return false;
-        }
-        return true;
+        var pName = cmd.CreateParameter();
+        pName.ParameterName = "LockName";
+        pName.DbType = DbType.String;
+        pName.Value = lockName;
+        cmd.Parameters.Add(pName);
+
+        pOutHandle = cmd.CreateParameter();
+        pOutHandle.ParameterName = "OutHandle";
+        pOutHandle.Direction = ParameterDirection.Output;
+        pOutHandle.DbType = DbType.String;
+        pOutHandle.Size = 128;
+        cmd.Parameters.Add(pOutHandle);
+
+        var pTimeout = cmd.CreateParameter();
+        pTimeout.ParameterName = "Timeout";
+        pTimeout.DbType = DbType.Int32;
+        pTimeout.Value = timeoutSeconds;
+        cmd.Parameters.Add(pTimeout);
+
+        pOutStatus = cmd.CreateParameter();
+        pOutStatus.ParameterName = "OutStatus";
+        pOutStatus.Direction = ParameterDirection.Output;
+        pOutStatus.DbType = DbType.Int32;
+        cmd.Parameters.Add(pOutStatus);
     }
 
-    private static string NormalizeLockName(string resourceId)
+    internal static string NormalizeLockName(string resourceId)
     {
-        if (resourceId.Length <= 128 && !IsAllHex64(resourceId))
+        // Oracle DBMS_LOCK lockname is VARCHAR2(128 BYTE) and reserves the 'ORA$' prefix for internal Oracle locks (ORA-20000).
+        if (!resourceId.StartsWith("ORA$", StringComparison.OrdinalIgnoreCase)
+            && Encoding.UTF8.GetByteCount(resourceId) <= 128)
         {
             return resourceId;
         }
 
-        Span<byte> utf8Bytes = stackalloc byte[256];
-        byte[]? rented = null;
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-        Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
-        {
-            int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer[..count], hash);
-            return Convert.ToHexString(hash);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
+        var bytes = Encoding.UTF8.GetBytes(resourceId);
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(bytes, hash);
+        return Convert.ToHexString(hash);
     }
 
-    private sealed class OracleAmbientLockHandle : IDistributedLockHandle
+    internal static IDistributedLockHandle CreateTransactionLockHandle(string resourceId)
+        => new OracleTransactionLockHandle(resourceId);
+
+    private sealed class OracleTransactionLockHandle : IDistributedLockHandle
     {
-        public OracleAmbientLockHandle(string resourceId)
+        private readonly long _startTimestamp = Stopwatch.GetTimestamp();
+        private int _disposed;
+
+        public OracleTransactionLockHandle(string resourceId)
         {
             ResourceId = resourceId;
-
-            Span<byte> utf8Bytes = stackalloc byte[256];
-            byte[]? rented = null;
-            int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-            Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-            try
-            {
-                int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-                Span<byte> hash = stackalloc byte[32];
-                SHA256.HashData(buffer[..count], hash);
-                LockId = BinaryPrimitives.ReadInt64LittleEndian(hash);
-            }
-            finally
-            {
-                if (rented is not null)
-                {
-                    ArrayPool<byte>.Shared.Return(rented);
-                }
-            }
+            LockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
         }
 
         public string ResourceId { get; }
         public long LockId { get; }
         public CancellationToken HandleLostToken => CancellationToken.None;
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        public ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                DistributedLockMetrics.RecordHoldDuration(ResourceId, DistributedLockMetrics.LockTypeTransaction, Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds, ProviderTag);
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class OracleAmbientSessionLockHandle : IDistributedLockHandle
+    {
+        private readonly IDbConnection _connection;
+        private readonly string _lockHandle;
+        private readonly int _commandTimeoutSeconds;
+        private readonly ILogger _logger;
+        private readonly long _startTimestamp = Stopwatch.GetTimestamp();
+        private int _disposed;
+
+        public OracleAmbientSessionLockHandle(
+            IDbConnection connection,
+            string lockHandle,
+            string resourceId,
+            int commandTimeoutSeconds,
+            ILogger logger)
+        {
+            _connection = connection;
+            _lockHandle = lockHandle;
+            ResourceId = resourceId;
+            LockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
+            _commandTimeoutSeconds = commandTimeoutSeconds;
+            _logger = logger;
+        }
+
+        public string ResourceId { get; }
+        public long LockId { get; }
+        public CancellationToken HandleLostToken => CancellationToken.None;
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            const string releaseSql = """
+                BEGIN
+                    :Result := DBMS_LOCK.RELEASE(:LockHandle);
+                END;
+                """;
+
+            try
+            {
+                if (_connection.State == ConnectionState.Open && !string.IsNullOrEmpty(_lockHandle))
+                {
+                    if (_connection is DbConnection dbConn)
+                    {
+                        await using var cmd = dbConn.CreateCommand();
+                        cmd.CommandText = releaseSql;
+                        cmd.CommandTimeout = _commandTimeoutSeconds;
+
+                        var pHandle = cmd.CreateParameter();
+                        pHandle.ParameterName = "LockHandle";
+                        pHandle.Value = _lockHandle;
+                        cmd.Parameters.Add(pHandle);
+
+                        var pRes = cmd.CreateParameter();
+                        pRes.ParameterName = "Result";
+                        pRes.DbType = DbType.Int32;
+                        pRes.Direction = ParameterDirection.Output;
+                        cmd.Parameters.Add(pRes);
+
+                        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        using var syncCmd = _connection.CreateCommand();
+                        syncCmd.CommandText = releaseSql;
+                        syncCmd.CommandTimeout = _commandTimeoutSeconds;
+
+                        var pHandle = syncCmd.CreateParameter();
+                        pHandle.ParameterName = "LockHandle";
+                        pHandle.Value = _lockHandle;
+                        syncCmd.Parameters.Add(pHandle);
+
+                        var pRes = syncCmd.CreateParameter();
+                        pRes.ParameterName = "Result";
+                        pRes.DbType = DbType.Int32;
+                        pRes.Direction = ParameterDirection.Output;
+                        syncCmd.Parameters.Add(pRes);
+
+                        syncCmd.ExecuteNonQuery();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error releasing ambient Oracle session lock for resource '{ResourceId}'.", ResourceId);
+            }
+            finally
+            {
+                DistributedLockMetrics.RecordHoldDuration(ResourceId, DistributedLockMetrics.LockTypeAmbient, Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds, ProviderTag);
+            }
+        }
     }
 }

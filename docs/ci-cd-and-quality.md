@@ -1,7 +1,7 @@
 # Build, CI/CD, and Quality Engineering — EricksonLopez.DistributedLock
 
 > **Formal Technical Specification of Continuous Integration, Automated Quality Gates, Mutation Testing, and Release Pipelines**  
-> **Version**: 1.0.0 | **Ecosystem**: `EricksonLopez.*` | **Target Runtimes**: .NET 8.0, .NET 9.0, .NET 10.0
+> **Version**: 2.0.0 | **Ecosystem**: `EricksonLopez.*` | **Target Runtime**: .NET 10.0 LTS (`net10.0`)
 
 ---
 
@@ -15,36 +15,39 @@ graph TD
 
     subgraph Phase1["Stage 1: Fast Checks (< 60s)"]
         FastChecks["Format Verification (dotnet format)"]
-        ArchTests["Architecture Tests (NetArchTest)"]
+        ArchTests["Architecture Tests (System.Reflection)"]
         RepoCompliance["Repository Compliance Verifier (verify-compliance.ps1)"]
     end
 
     FastChecks --> MatrixBuild
 
     subgraph Phase2["Stage 2: Build & Verification Matrix"]
-        MatrixBuild["Build Solution (.NET 8/9/10, Release, /warnaserror)"]
-        UnitTests["Execute Unit & Dialect Tests (Coverlet XPlat)"]
-        CoverageReport["Codecov Upload (Token & Summary)"]
-        AotSmoke["Native AOT Smoke Test (/p:PublishAot=true)"]
-        PackValidation["NuGet Pack Validation (>= 8 nupkg artifacts)"]
+        MatrixBuild["Build Solution (.NET 10 LTS, Release)"]
+        UnitTests["Execute Unit & Integration Tests (Coverlet XPlat)"]
+        SonarScan["SonarCloud Analysis (SONAR_TOKEN)"]
+        CoverageReport["Codecov Upload (CODECOV_TOKEN)"]
+        AotSmoke["Native AOT Smoke Test (linux-x64 and win-x64)"]
+        PackValidation["NuGet Pack Validation (8 nupkg + 8 snupkg)"]
     end
 
     MatrixBuild --> UnitTests
+    UnitTests --> SonarScan
     UnitTests --> CoverageReport
     FastChecks --> AotSmoke
     UnitTests --> PackValidation
     AotSmoke --> PackValidation
 
-    subgraph Phase3["Stage 3: Mutation Audit (Nightly / PR Scheduled)"]
-        StrykerMatrix["Stryker.NET Matrix (PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, SQLite, Redis)"]
+    subgraph Phase3["Stage 3: Deferred Mutation Audit (Schedule / Dispatch / Release)"]
+        StrykerMatrix["Stryker.NET Matrix (Abstractions + 7 Providers)"]
         StrykerGate["Break-at 95% Mutation Threshold"]
     end
 
-    subgraph Phase4["Stage 4: Release Pipeline (Tags: v*.*.*)"]
+    subgraph Phase4["Stage 4: Release Pipeline (Tags: v*.*.* / Release Please)"]
         MutationCheck["Verify Mutation Gate Status (verify-mutation-gate.js)"]
-        SNKRestore["Decode Strong Name Key (SNK_KEY)"]
-        ReleasePack["Pack Release Artifacts (Directory.Build.props metadata)"]
-        NuGetPush["Push to NuGet Gallery (skip-duplicate)"]
+        SNKRestore["Restore Strong Name Key (SNK_KEY, PublicSign=false)"]
+        ReleasePack["Pack Release Artifacts (8 nupkg + 8 snupkg)"]
+        Sigstore["Sigstore Provenance Attestation"]
+        NuGetPush["Push to NuGet Gallery (OIDC NuGet/login)"]
     end
 
     PackValidation -.-> Phase4
@@ -55,7 +58,7 @@ graph TD
 
 ## 2. GitHub Actions Workflows
 
-The repository defines three primary workflow definitions located in `.github/workflows/`:
+The repository defines six workflow definitions located in `.github/workflows/`:
 
 ### 1. `ci.yml` — Continuous Integration & Quality Gates
 - **Trigger**:
@@ -64,73 +67,86 @@ The repository defines three primary workflow definitions located in `.github/wo
 - **Concurrency**: Grouped by workflow and git ref (`cancel-in-progress: true`).
 - **Jobs**:
   1. **`fast-checks`** (Runs on `ubuntu-latest`):
-     - Sets up .NET SDKs `8.0.x`, `9.0.x`, and `10.0.x`.
+     - Sets up `.NET SDK 10.0.x`.
      - `dotnet format --verify-no-changes`: Validates formatting and code style conventions.
      - `dotnet test tests/EricksonLopez.DistributedLock.ArchitectureTests/... --framework net10.0`: Validates zero obsolete APIs, one type per file, kebab-case naming, and package segregation.
-     - `powershell ./scripts/verify-compliance.ps1`: Asserts license headers, package project URLs, and internal markdown link validity.
+     - `pwsh ./scripts/verify-compliance.ps1`: Asserts license headers, package project URLs, and internal markdown link validity.
   2. **`build-and-test`** (Depends on `fast-checks`):
-     - `dotnet restore EricksonLopez.DistributedLock.slnx`.
-     - `dotnet build EricksonLopez.DistributedLock.slnx -c Release --no-restore /warnaserror`: Enforces zero warnings across all projects.
-     - `dotnet test EricksonLopez.DistributedLock.slnx -c Release --no-build --collect:"XPlat Code Coverage" --filter "FullyQualifiedName!~IntegrationTests"`: Executes all unit test suites.
-     - `codecov/codecov-action@v4`: Uploads coverage results to Codecov using secret `CODECOV_TOKEN`.
+     - Installs JDK 17 (`zulu`) and `dotnet-sonarscanner` (`9.2.1`), and restores `EricksonLopez.DistributedLock.slnx`.
+     - Begins SonarCloud analysis (`ericksonlopezf_dotnet-distributedlock`) when `secrets.SONAR_TOKEN` is present.
+     - `dotnet build EricksonLopez.DistributedLock.slnx -c Release --no-restore` (`TreatWarningsAsErrors=true` in `Directory.Build.props`).
+     - Executes unit/architecture tests with OpenCover/Cobertura coverage (`--filter "FullyQualifiedName!~IntegrationTests"`) and Docker-backed `IntegrationTests` (`ELDL_REQUIRE_DOCKER=1`).
+     - Completes SonarCloud analysis and uploads coverage to Codecov using `codecov/codecov-action@v5.5.5` (`secrets.CODECOV_TOKEN`, `continue-on-error: true`).
   3. **`aot-smoke-test`** (Depends on `fast-checks`):
-     - `dotnet publish tests/EricksonLopez.DistributedLock.AotSmokeTest/... -c Release -r linux-x64 /p:PublishAot=true /warnaserror`.
-     - Runs the compiled native binary on Ubuntu to ensure trim-safety and zero trimmable reflection warnings.
+     - `dotnet publish tests/EricksonLopez.DistributedLock.AotSmokeTest/EricksonLopez.DistributedLock.AotSmokeTest.csproj -c Release -r linux-x64 /p:PublishAot=true /warnaserror` and executes the compiled binary.
   4. **`pack-validation`** (Depends on `build-and-test`, `aot-smoke-test`):
-     - `dotnet pack EricksonLopez.DistributedLock.slnx -c Release --no-build -o ./artifacts`.
-     - Asserts that at least 8 `.nupkg` artifacts are successfully created.
+     - `dotnet pack EricksonLopez.DistributedLock.slnx -c Release --no-restore -o ./artifacts` and asserts `8` `.nupkg` and `8` `.snupkg` artifacts exist.
 
-### 2. `mutation-testing.yml` — Mutation Resilience (Stryker.NET)
-- **Trigger**:
-  - `pull_request` impacting `src/**` or `tests/**`.
-  - `push` to `main`.
-  - `schedule`: Nightly run at 02:00 UTC.
-  - `workflow_dispatch` / `workflow_call`.
-- **Jobs**:
-  1. **`determine-scope`**: Computes execution mode (`is_full=true` on main/schedule; targeted on PRs). Configures dynamic matrix across all 7 dialect packages (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`, `Redis`).
-  2. **`stryker-audit`**: Runs `dotnet-stryker` using `--config-file stryker-config.json` with `--break-at 95 --concurrency 2`. Uploads mutation reports as workflow artifacts.
+### 2. `aot-smoke-test.yml` — Cross-OS Native AOT Matrix
+- **Trigger**: `push` (`main`), `pull_request` (code/build path filter), and `workflow_dispatch`.
+- **Jobs**: Runs `dotnet publish ... /p:PublishAot=true /p:EnableSourceLink=false` and executes the native binary on both `ubuntu-latest` (`linux-x64`) and `windows-latest` (`win-x64`).
 
-### 3. `publish.yml` — Automated NuGet Release
+### 3. `repo-compliance.yml` — Repository Compliance & Quality Gate
+- **Trigger**: `push` (`main`), `pull_request` (`main`), `workflow_dispatch`.
+- **Jobs**: Runs `./scripts/verify-compliance.ps1`, `dotnet restore`, `dotnet build -c Release`, `dotnet test --filter "FullyQualifiedName!~IntegrationTests"`, and `dotnet pack -c Release -o artifacts/`.
+
+### 4. `mutation-testing.yml` — Mutation Resilience (Stryker.NET)
 - **Trigger**:
-  - `push` of tags matching `v*.*.*`.
-  - `workflow_dispatch` with optional version input.
+  - `workflow_dispatch` (inputs: `mutation-level` [`Basic`/`Standard`/`Advanced`], `run-all`)
+  - `schedule`: Weekly Monday at `04:00 UTC` (`0 4 * * 1`)
+  - `workflow_call` (invoked conditionally by `publish.yml`)
 - **Jobs**:
-  1. **`mutation-gate-check`**: Executes `scripts/verify-mutation-gate.js` via `actions/github-script@v7` to ensure all target packages meet the $\ge 95\%$ mutation score threshold on the committing commit.
-  2. **`stryker-gate`**: Conditionally triggers `mutation-testing.yml` if mutations were not evaluated yet.
+  1. **`detect-changes`**: Executes `./scripts/detect-affected-projects.ps1` across all 8 production configs (`stryker-config.json` plus the 7 dialect configs).
+  2. **`mutation-test`**: Restores `EricksonLopez.snk` from `secrets.SNK_KEY` if set, builds Release, installs `dotnet-stryker` `4.14.0`, runs `dotnet stryker` with `STRYKER_MUTATION_RUN=true`, and records summary JSONs via `scripts/record-stryker-result.js`.
+  3. **`mutation-gate-summary`**: Aggregates killed/total mutants, publishes `mutation-testing/stryker` commit status, and updates the `README.md` Mutation Score badge on `main` when all 8 packages pass.
+
+### 5. `release-please.yml` — Automated Versioning & Release PRs
+- **Trigger**: `push` to `main`.
+- **Jobs**: Runs `googleapis/release-please-action@v4.4.1` against `.release-please-config.json` / `.release-please-manifest.json` (`skip-changelog` enabled; `CHANGELOG.md` maintained manually) and triggers `publish.yml` via `workflow_dispatch` when a release is created.
+
+### 6. `publish.yml` — Automated NuGet Release
+- **Trigger**: `push` of tags matching `v*.*.*` and `workflow_dispatch` (optional `version` input).
+- **Jobs**:
+  1. **`mutation-gate-check`**: Executes `scripts/verify-mutation-gate.js` via `actions/github-script@v7.1.0` to verify `mutation-testing/stryker` gate freshness and zero `src/` drift.
+  2. **`stryker-gate`**: Conditionally invokes `mutation-testing.yml` (`Standard`, `run-all: true`) if fresh mutation evidence is missing.
   3. **`publish`**:
-     - Decodes `secrets.SNK_KEY` to restore `EricksonLopez.snk` for assembly signing.
-     - Builds and packs Release packages.
-     - Pushes all `.nupkg` packages to NuGet Gallery using `secrets.NUGET_API_KEY` and `--skip-duplicate`.
+     - Restores `EricksonLopez.snk` from `secrets.SNK_KEY` with `PublicSign=false`.
+     - Runs `./scripts/verify-compliance.ps1`, builds Release, runs unit and Docker integration tests (`ELDL_REQUIRE_DOCKER=1`), uploads coverage to Codecov, and packs all 8 `.nupkg` / `.snupkg` artifacts.
+     - Generates Sigstore build provenance attestation (`actions/attest-build-provenance@v2.4.0`).
+     - Authenticates to NuGet.org via **NuGet Trusted Publishing (OIDC)** (`NuGet/login@v1.2.0`, `user: ericksonlopezf`) without static NuGet API keys, pushes with `--skip-duplicate`, and creates a GitHub Release on tag pushes (`softprops/action-gh-release@v2.6.2`).
 
 ---
 
 ## 3. Required Pipeline Secrets
 
 | Secret Name | Consuming Workflow | Purpose |
-|---|:---:|---|
-| `CODECOV_TOKEN` | `ci.yml` | Authentication token for Codecov test coverage reports. |
-| `SNK_KEY` | `publish.yml` | Base64-encoded Strong Name Key used to sign released assemblies. |
-| `NUGET_API_KEY` | `publish.yml` | API Key for publishing packages to `api.nuget.org`. |
-| `GITHUB_TOKEN` | All | Default GitHub Actions token for status checks and PR comments. |
+|---|---|---|
+| `SONAR_TOKEN` | `ci.yml` | SonarCloud analysis token (`ericksonlopezf_dotnet-distributedlock`). |
+| `CODECOV_TOKEN` | `ci.yml`, `publish.yml` | Authentication token for uploading Cobertura/OpenCover coverage reports to Codecov. |
+| `SNK_KEY` | `mutation-testing.yml`, `publish.yml` | Base64-encoded Strong Name private key restored as `EricksonLopez.snk` for full release signing. |
+| `GITHUB_TOKEN` | `ci.yml`, `mutation-testing.yml`, `release-please.yml` | Default GitHub Actions token for status checks, PR automation, and SonarCloud integration. |
+
+> **Supply Chain Note**: NuGet publishing uses **NuGet Trusted Publishing (OIDC)** via `NuGet/login@v1.2.0` (`id-token: write`) rather than long-lived static `NUGET_API_KEY` secrets.
 
 ---
 
 ## 4. Quality Gate Standards
 
 ### Code Coverage Policy
-- Unit test execution collects OpenCover/Cobertura coverage reports using `coverlet.collector` (v6.0.4).
-- Minimum acceptable line coverage is **95.0%** across core abstraction logic.
+- Unit test execution collects OpenCover/Cobertura coverage reports using `coverlet.collector` (`6.0.4`).
+- `.codecov.yml` enforces a `80%` minimum project and patch target (`threshold: 1%`, `require_ci_to_pass: true`).
 
 ### Mutation Testing Policy (Stryker.NET)
-- Thresholds configured across all 8 projects in `src/`:
+- Thresholds configured across all 8 projects in `src/` (`stryker-config.json` and the 7 `stryker-<dialect>-config.json` files):
   - **High**: `100%`
   - **Low**: `98%`
   - **Break**: `95%`
-- Concurrency pinned to `2` to maintain deterministic test execution against local storage.
+- Concurrency pinned to `2` (`concurrency: 2`) to maintain deterministic test execution.
 - Anti-gaming blacklist strictly enforced by `scripts/verify-compliance.ps1` (prohibits ignoring guard clauses or error handling methods).
 
 ### Static Analysis & Compiler Invariants
-- `TreatWarningsAsErrors=true`: Zero compiler warnings tolerated in Release builds.
-- `AnalysisLevel=latest-recommended`: Modern Roslyn analyzers active for .NET 8, 9, and 10.
+- `TreatWarningsAsErrors=true`: Zero compiler warnings tolerated in Release builds (`CS1591 = 0` for XML documentation).
+- `AnalysisLevel=10.0-recommended` and `LangVersion=14.0`: Modern Roslyn analyzers and C# 14 semantics pinned for `.NET 10 LTS` (`global.json` `10.0.100`).
 - `ImplicitUsings=disable`: Enforces solution-wide explicit namespace imports.
-- `IsAotCompatible=true` & `EnableTrimAnalyzer=true`: Immediate build failure if trimmable reflection is introduced.
+- `IsAotCompatible=true` & `EnableTrimAnalyzer=true`: Immediate build failure if trimmable reflection is introduced in `src/`.
+- `NuGetAudit=true` (`NuGetAuditMode=all`, `NuGetAuditLevel=low`): Continuous dependency vulnerability scanning alongside weekly Dependabot checks.

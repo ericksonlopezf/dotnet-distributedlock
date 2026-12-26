@@ -9,7 +9,7 @@ namespace EricksonLopez.DistributedLock.Abstractions.Tests;
 public sealed class DistributedLockMetricsTests
 {
     [Fact]
-    public void Constants_ShouldExposeExpectedValues()
+    public void Constants_DefaultScenario_ShouldExposeExpectedValues()
     {
         DistributedLockMetrics.MeterName.Should().Be("EricksonLopez.DistributedLock");
         DistributedLockMetrics.MeterVersion.Should().Be("1.0.0");

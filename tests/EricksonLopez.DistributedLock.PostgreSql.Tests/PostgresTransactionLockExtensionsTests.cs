@@ -56,7 +56,7 @@ public sealed class PostgresTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_DbTransaction_WhenAcquired_ReturnsSuccess()
+    public async Task TryAcquireInTransactionAsync_DbTransactionWhenAcquired_ReturnsSuccess()
     {
         var connection = new FakeDbConnection();
         var transaction = new FakeDbTransaction(connection);
@@ -80,7 +80,7 @@ public sealed class PostgresTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_DbTransaction_WhenAlreadyHeld_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireInTransactionAsync_DbTransactionWhenAlreadyHeld_ReturnsLockAlreadyHeld()
     {
         var connection = new FakeDbConnection();
         var transaction = new FakeDbTransaction(connection);
@@ -94,7 +94,7 @@ public sealed class PostgresTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_DbTransaction_WhenCanceled_ReturnsCanceled()
+    public async Task TryAcquireInTransactionAsync_DbTransactionWhenCanceled_ReturnsCanceled()
     {
         var connection = new FakeDbConnection();
         var transaction = new FakeDbTransaction(connection);
@@ -110,7 +110,7 @@ public sealed class PostgresTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_SyncTransaction_WhenAcquired_ReturnsSuccess()
+    public async Task TryAcquireInTransactionAsync_SyncTransactionWhenAcquired_ReturnsSuccess()
     {
         var syncConn = new FakeSyncConnection();
         var syncTran = new FakeSyncTransaction(syncConn);
@@ -134,7 +134,7 @@ public sealed class PostgresTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_SyncTransaction_WhenAlreadyHeld_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireInTransactionAsync_SyncTransactionWhenAlreadyHeld_ReturnsLockAlreadyHeld()
     {
         var syncConn = new FakeSyncConnection();
         var syncTran = new FakeSyncTransaction(syncConn);
@@ -188,7 +188,7 @@ public sealed class PostgresTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task AcquireInTransactionAsync_DbTransaction_WhenAcquired_ReturnsSuccess()
+    public async Task AcquireInTransactionAsync_DbTransactionWhenAcquired_ReturnsSuccess()
     {
         var connection = new FakeDbConnection();
         var transaction = new FakeDbTransaction(connection);
@@ -211,7 +211,7 @@ public sealed class PostgresTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task AcquireInTransactionAsync_DbTransaction_WhenCanceled_ReturnsCanceled()
+    public async Task AcquireInTransactionAsync_DbTransactionWhenCanceled_ReturnsCanceled()
     {
         var connection = new FakeDbConnection();
         var transaction = new FakeDbTransaction(connection);
@@ -227,7 +227,7 @@ public sealed class PostgresTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task AcquireInTransactionAsync_SyncTransaction_WhenAcquired_ReturnsSuccess()
+    public async Task AcquireInTransactionAsync_SyncTransactionWhenAcquired_ReturnsSuccess()
     {
         var syncConn = new FakeSyncConnection();
         var syncTran = new FakeSyncTransaction(syncConn);
@@ -248,5 +248,43 @@ public sealed class PostgresTransactionLockExtensionsTests
         result.Value.Should().BeOfType<NoOpAsyncDisposable>();
         executedSql.Should().Be("SELECT pg_advisory_xact_lock(@LockId);");
         capturedLockId.Should().Be(PostgresDistributedLockProvider.GenerateLockId("order:sync-blocking"));
+    }
+
+    private sealed class FakeExtensionDeadlockException(string message) : System.Data.Common.DbException(message);
+
+    [Fact]
+    public async Task TryAcquireInTransactionAsync_DbTransactionWhenDeadlock40P01Occurs_ReturnsDeadlockVictim()
+    {
+        var connection = new FakeDbConnection();
+        var transaction = new FakeDbTransaction(connection);
+
+        connection.ExecuteScalarAsyncHandler = (cmd, ct) =>
+        {
+            cmd.Transaction.Should().Be(transaction);
+            throw new FakeExtensionDeadlockException("deadlock detected (40P01)");
+        };
+
+        var result = await transaction.TryAcquireInTransactionAsync("invoice:xact-deadlock", NullLogger.Instance);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task AcquireInTransactionAsync_DbTransactionWhenDeadlock40P01Occurs_ReturnsDeadlockVictim()
+    {
+        var connection = new FakeDbConnection();
+        var transaction = new FakeDbTransaction(connection);
+
+        connection.ExecuteNonQueryAsyncHandler = (cmd, ct) =>
+        {
+            cmd.Transaction.Should().Be(transaction);
+            throw new FakeExtensionDeadlockException("deadlock detected (40P01)");
+        };
+
+        var result = await transaction.AcquireInTransactionAsync("invoice:xact-deadlock-blocking", NullLogger.Instance);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
     }
 }

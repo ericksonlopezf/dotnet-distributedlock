@@ -42,6 +42,16 @@ function parseScoreFromDescription(description) {
   return match ? Number.parseFloat(match[1]) : null;
 }
 
+function isVersionPrefixOnlyPropsDiff(patch) {
+  if (!patch || typeof patch !== 'string') return false;
+  const changedLines = patch
+    .split(/\r?\n/)
+    .filter(line => (line.startsWith('+') || line.startsWith('-')) && !line.startsWith('+++') && !line.startsWith('---'))
+    .map(line => line.slice(1).trim())
+    .filter(line => line.length > 0);
+  return changedLines.length > 0 && changedLines.every(line => /^<VersionPrefix>[^<]*<\/VersionPrefix>$/.test(line));
+}
+
 /**
  * Evaluates a mutation score against thresholds.
  * @param {number} score 
@@ -207,15 +217,21 @@ async function verifyMutationGate({ github, context, core }) {
 
       const files = compareResp.data.files || [];
       changedSrcFiles = files
-        .map(f => f.filename)
-        .filter(name => 
-          name.startsWith('src/') || 
-          name.startsWith('tests/') || 
-          name.startsWith('Directory.') || 
-          name.endsWith('.slnx') || 
-          name.endsWith('.sln') || 
-          name.startsWith('stryker')
-        );
+        .filter(f => {
+          const name = f.filename;
+          if (name === 'Directory.Build.props' && isVersionPrefixOnlyPropsDiff(f.patch)) {
+            return false;
+          }
+          return (
+            name.startsWith('src/') ||
+            name.startsWith('tests/') ||
+            name.startsWith('Directory.') ||
+            name.endsWith('.slnx') ||
+            name.endsWith('.sln') ||
+            name.startsWith('stryker')
+          );
+        })
+        .map(f => f.filename);
 
       if (changedSrcFiles.length > 0) {
         needsStryker = true;

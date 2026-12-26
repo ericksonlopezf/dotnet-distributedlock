@@ -59,6 +59,11 @@ public sealed class FakeDbConnection : DbConnection
 
     protected override DbCommand CreateDbCommand()
     {
+        if (CommandsCreated.Count >= 100)
+        {
+            throw new InvalidOperationException("FakeDbConnection command limit reached (possible infinite loop).");
+        }
+
         var cmd = new FakeDbCommand
         {
             ExecuteScalarAsyncHandler = ExecuteScalarAsyncHandler,

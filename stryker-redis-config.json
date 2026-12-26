@@ -23,9 +23,7 @@
                                              "progress"
                                          ],
                            "ignore-methods":  [
-                                                  "ConfigureAwait",
-                                                  "Dispose",
-                                                  "DisposeAsync"
+                                                  "ConfigureAwait"
                                               ],
                            "concurrency":  2
                        }

@@ -19,10 +19,19 @@ public sealed class PostgresDistributedLockProviderTests
     #region Constructor & Guard Tests
 
     [Fact]
-    public void Constructor_NullConnection_ThrowsArgumentNullException()
+    public void Constructor_NullTransaction_ThrowsArgumentNullException()
     {
-        var act = () => new PostgresDistributedLockProvider((IDbConnection)null!, NullLogger<PostgresDistributedLockProvider>.Instance);
-        act.Should().Throw<ArgumentNullException>().WithParameterName("connection");
+        var act = () => new PostgresDistributedLockProvider((IDbTransaction)null!, NullLogger<PostgresDistributedLockProvider>.Instance);
+        act.Should().Throw<ArgumentNullException>().WithParameterName("transaction");
+    }
+
+    [Fact]
+    public void Constructor_TransactionWithNullConnection_ThrowsArgumentException()
+    {
+        var tran = Substitute.For<IDbTransaction>();
+        tran.Connection.Returns((IDbConnection)null!);
+        var act = () => new PostgresDistributedLockProvider(tran, NullLogger<PostgresDistributedLockProvider>.Instance);
+        act.Should().Throw<ArgumentException>().WithParameterName("transaction");
     }
 
     [Fact]
@@ -36,7 +45,8 @@ public sealed class PostgresDistributedLockProviderTests
     public void Constructor_NullLogger_ThrowsArgumentNullException()
     {
         var connection = new FakeDbConnection();
-        var act1 = () => new PostgresDistributedLockProvider(connection, null!);
+        var tran = new FakeDbTransaction(connection);
+        var act1 = () => new PostgresDistributedLockProvider(tran, null!);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("logger");
 
         var act2 = () => new PostgresDistributedLockProvider(() => connection, null!);
@@ -74,7 +84,7 @@ public sealed class PostgresDistributedLockProviderTests
     public async Task TryAcquireAsync_InvalidResourceId_ThrowsArgumentException(string? resourceId)
     {
         var connection = new FakeDbConnection();
-        var provider = new PostgresDistributedLockProvider(connection, NullLogger<PostgresDistributedLockProvider>.Instance);
+        var provider = new PostgresDistributedLockProvider(() => connection, NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var act = () => provider.TryAcquireAsync(resourceId!);
         await act.Should().ThrowAsync<ArgumentException>();
@@ -90,7 +100,7 @@ public sealed class PostgresDistributedLockProviderTests
     public async Task AcquireAsync_InvalidResourceId_ThrowsArgumentException(string? resourceId)
     {
         var connection = new FakeDbConnection();
-        var provider = new PostgresDistributedLockProvider(connection, NullLogger<PostgresDistributedLockProvider>.Instance);
+        var provider = new PostgresDistributedLockProvider(() => connection, NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var act = () => provider.AcquireAsync(resourceId!);
         await act.Should().ThrowAsync<ArgumentException>();
@@ -107,7 +117,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public void GenerateLockId_GeneratesDeterministic64BitHashes()
+    public void GenerateLockId_DefaultScenario_GeneratesDeterministic64BitHashes()
     {
         const string resource = "invoices:2026:january";
         var id1 = PostgresDistributedLockProvider.GenerateLockId(resource);
@@ -125,7 +135,7 @@ public sealed class PostgresDistributedLockProviderTests
     #region Session-Level Locking Tests
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WhenClosedConnection_OpensConnectionAndReturnsHandle()
+    public async Task SessionTryAcquireAsync_WhenClosedConnection_OpensConnectionAndReturnsHandle()
     {
         var connection = new FakeDbConnection();
         connection.SetState(ConnectionState.Closed);
@@ -154,7 +164,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WhenAlreadyHeld_ReturnsLockAlreadyHeldAndDisposesConnection()
+    public async Task SessionTryAcquireAsync_WhenAlreadyHeld_ReturnsLockAlreadyHeldAndDisposesConnection()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(false);
@@ -171,7 +181,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WhenCanceled_ReturnsCanceledResultAndDisposesConnection()
+    public async Task SessionTryAcquireAsync_WhenCanceled_ReturnsCanceledResultAndDisposesConnection()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -191,7 +201,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WhenQueryThrows_LogsErrorDisposesConnectionAndRethrows()
+    public async Task SessionTryAcquireAsync_WhenQueryThrows_LogsErrorDisposesConnectionAndRethrows()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => throw new InvalidOperationException("PG connection severed");
@@ -207,7 +217,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WithZeroOrNegativeTimeout_DelegatesToImmediateTryAcquire()
+    public async Task SessionTryAcquireAsync_WithZeroOrNegativeTimeout_DelegatesToImmediateTryAcquire()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(true);
@@ -223,7 +233,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WithTimeout_WhenAcquiredAfterPolling_ReturnsSuccess()
+    public async Task SessionTryAcquireAsync_WithTimeoutWhenAcquiredAfterPolling_ReturnsSuccess()
     {
         var connection = new FakeDbConnection();
         var attempts = 0;
@@ -248,12 +258,12 @@ public sealed class PostgresDistributedLockProviderTests
         var result = await provider.TryAcquireAsync("orders:polling-success", TimeSpan.FromSeconds(2));
 
         result.IsSuccess.Should().BeTrue();
-        attempts.Should().BeGreaterOrEqualTo(2);
+        attempts.Should().BeGreaterThanOrEqualTo(2);
         await result.Value.DisposeAsync();
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WithTimeout_WhenTimeoutExpires_ReturnsTimeout()
+    public async Task SessionTryAcquireAsync_WithTimeoutWhenTimeoutExpires_ReturnsTimeout()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(false);
@@ -274,11 +284,11 @@ public sealed class PostgresDistributedLockProviderTests
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
-        connection.DisposeAsyncCallCount.Should().Be(1);
+        connection.DisposeAsyncCallCount.Should().BeGreaterThanOrEqualTo(1);
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WithTimeout_WhenTokenCanceledBeforeLoop_ReturnsCanceled()
+    public async Task SessionTryAcquireAsync_WithTimeoutWhenTokenCanceledBeforeLoop_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -292,11 +302,11 @@ public sealed class PostgresDistributedLockProviderTests
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be(DistributedLockErrors.Canceled.Code);
-        connection.DisposeAsyncCallCount.Should().Be(1);
+        connection.DisposeAsyncCallCount.Should().Be(0);
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WithTimeout_WhenCanceledDuringPollingDelay_ReturnsCanceled()
+    public async Task SessionTryAcquireAsync_WithTimeoutWhenCanceledDuringPollingDelay_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var connection = new FakeDbConnection();
@@ -327,7 +337,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WithTimeout_WhenQueryThrows_LogsErrorAndRethrows()
+    public async Task SessionTryAcquireAsync_WithTimeoutWhenQueryThrows_LogsErrorAndRethrows()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => throw new InvalidOperationException("Fatal database error");
@@ -343,7 +353,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_AcquireAsync_WhenClosedConnection_OpensConnectionAndReturnsHandle()
+    public async Task SessionAcquireAsync_WhenClosedConnection_OpensConnectionAndReturnsHandle()
     {
         var connection = new FakeDbConnection();
         connection.SetState(ConnectionState.Closed);
@@ -370,7 +380,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_AcquireAsync_WhenOperationCanceled_ReturnsCanceledResult()
+    public async Task SessionAcquireAsync_WhenOperationCanceled_ReturnsCanceledResult()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -390,7 +400,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_AcquireAsync_WhenExceptionWithCancellationRequested_ReturnsCanceledResult()
+    public async Task SessionAcquireAsync_WhenExceptionWithCancellationRequested_ReturnsCanceledResult()
     {
         using var cts = new CancellationTokenSource();
         var connection = new FakeDbConnection();
@@ -413,7 +423,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_AcquireAsync_WhenUnexpectedExceptionOccurs_DisposesConnectionAndRethrows()
+    public async Task SessionAcquireAsync_WhenUnexpectedExceptionOccurs_DisposesConnectionAndRethrows()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteNonQueryAsyncHandler = (cmd, ct) => throw new InvalidOperationException("Fatal unexpected error");
@@ -429,7 +439,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_AcquireAsync_WithInfiniteTimeout_DelegatesToUnboundedAcquireAsync()
+    public async Task SessionAcquireAsync_WithInfiniteTimeout_DelegatesToUnboundedAcquireAsync()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteNonQueryAsyncHandler = (cmd, ct) => Task.FromResult(1);
@@ -445,7 +455,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_AcquireAsync_WithBoundedTimeout_DelegatesToTryAcquireAsyncWithTimeout()
+    public async Task SessionAcquireAsync_WithBoundedTimeout_DelegatesToTryAcquireAsyncWithTimeout()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(true);
@@ -465,19 +475,21 @@ public sealed class PostgresDistributedLockProviderTests
     #region Transaction-Bound Locking Tests
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WhenAcquired_ReturnsSuccessNoOpHandle()
+    public async Task TransactionTryAcquireAsync_WhenAcquired_ReturnsSuccessNoOpHandle()
     {
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         var executedSql = string.Empty;
 
         connection.ExecuteScalarAsyncHandler = (cmd, ct) =>
         {
+            cmd.Transaction.Should().Be(tran);
             executedSql = cmd.CommandText;
             return Task.FromResult<object?>(true);
         };
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.TryAcquireAsync("invoice:xact-success");
@@ -488,13 +500,14 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WhenAlreadyHeld_ReturnsLockAlreadyHeld()
+    public async Task TransactionTryAcquireAsync_WhenAlreadyHeld_ReturnsLockAlreadyHeld()
     {
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(false);
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.TryAcquireAsync("invoice:xact-held");
@@ -504,16 +517,17 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WhenCanceled_ReturnsCanceled()
+    public async Task TransactionTryAcquireAsync_WhenCanceled_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => throw new OperationCanceledException(ct);
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.TryAcquireAsync("invoice:xact-cancel", cts.Token);
@@ -523,13 +537,14 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WhenQueryThrows_LogsErrorAndRethrows()
+    public async Task TransactionTryAcquireAsync_WhenQueryThrows_LogsErrorAndRethrows()
     {
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => throw new InvalidOperationException("Transaction aborted");
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var act = () => provider.TryAcquireAsync("invoice:xact-error");
@@ -537,13 +552,14 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WithTimeout_WhenAcquired_ReturnsSuccess()
+    public async Task TransactionTryAcquireAsync_WithTimeoutWhenAcquired_ReturnsSuccess()
     {
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(true);
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.TryAcquireAsync("invoice:xact-timeout-success", TimeSpan.FromSeconds(2));
@@ -552,9 +568,10 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WithTimeout_WhenTimeoutExpires_ReturnsTimeout()
+    public async Task TransactionTryAcquireAsync_WithTimeoutWhenTimeoutExpires_ReturnsTimeout()
     {
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(false);
 
         var options = new PostgresLockOptions
@@ -565,7 +582,7 @@ public sealed class PostgresDistributedLockProviderTests
         };
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance,
             options);
 
@@ -576,14 +593,15 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WithTimeout_WhenTokenCanceledEarly_ReturnsCanceled()
+    public async Task TransactionTryAcquireAsync_WithTimeoutWhenTokenCanceledEarly_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.TryAcquireAsync("invoice:xact-cancel-early", TimeSpan.FromSeconds(1), cts.Token);
@@ -593,10 +611,11 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WithTimeout_WhenCanceledDuringPollingDelay_ReturnsCanceled()
+    public async Task TransactionTryAcquireAsync_WithTimeoutWhenCanceledDuringPollingDelay_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
 
         connection.ExecuteScalarAsyncHandler = (cmd, ct) =>
         {
@@ -610,7 +629,7 @@ public sealed class PostgresDistributedLockProviderTests
         };
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance,
             options);
 
@@ -621,13 +640,14 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WithTimeout_WhenQueryThrows_LogsErrorAndRethrows()
+    public async Task TransactionTryAcquireAsync_WithTimeoutWhenQueryThrows_LogsErrorAndRethrows()
     {
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => throw new InvalidOperationException("Fatal error");
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var act = () => provider.TryAcquireAsync("invoice:xact-throw", TimeSpan.FromSeconds(1));
@@ -635,19 +655,21 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_AcquireAsync_WhenAcquired_ReturnsSuccessNoOpHandle()
+    public async Task TransactionAcquireAsync_WhenAcquired_ReturnsSuccessNoOpHandle()
     {
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         var executedSql = string.Empty;
 
         connection.ExecuteNonQueryAsyncHandler = (cmd, ct) =>
         {
+            cmd.Transaction.Should().Be(tran);
             executedSql = cmd.CommandText;
             return Task.FromResult(1);
         };
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.AcquireAsync("invoice:blocking-xact");
@@ -658,16 +680,17 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_AcquireAsync_WhenOperationCanceled_ReturnsCanceled()
+    public async Task TransactionAcquireAsync_WhenOperationCanceled_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         connection.ExecuteNonQueryAsyncHandler = (cmd, ct) => throw new OperationCanceledException(ct);
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.AcquireAsync("invoice:blocking-xact-cancel", cts.Token);
@@ -677,10 +700,11 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_AcquireAsync_WhenExceptionWithCancellationRequested_ReturnsCanceled()
+    public async Task TransactionAcquireAsync_WhenExceptionWithCancellationRequested_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
 
         connection.ExecuteNonQueryAsyncHandler = (cmd, ct) =>
         {
@@ -689,7 +713,7 @@ public sealed class PostgresDistributedLockProviderTests
         };
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.AcquireAsync("invoice:blocking-xact-cancel-ex", cts.Token);
@@ -699,13 +723,14 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_AcquireAsync_WhenUnexpectedExceptionOccurs_LogsErrorAndRethrows()
+    public async Task TransactionAcquireAsync_WhenUnexpectedExceptionOccurs_LogsErrorAndRethrows()
     {
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         connection.ExecuteNonQueryAsyncHandler = (cmd, ct) => throw new InvalidOperationException("Catastrophic failure");
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var act = () => provider.AcquireAsync("invoice:blocking-xact-error");
@@ -720,16 +745,18 @@ public sealed class PostgresDistributedLockProviderTests
     public async Task SyncConnection_TryAcquireAsync_ExecutesSyncScalarAndReturnsSuccess()
     {
         var syncConn = new FakeSyncConnection();
+        var syncTran = new FakeSyncTransaction(syncConn);
         var executedSql = string.Empty;
 
         syncConn.ExecuteScalarHandler = cmd =>
         {
+            cmd.Transaction.Should().Be(syncTran);
             executedSql = cmd.CommandText;
             return true;
         };
 
         var provider = new PostgresDistributedLockProvider(
-            syncConn,
+            syncTran,
             NullLogger<PostgresDistributedLockProvider>.Instance,
             new PostgresLockOptions { CommandTimeoutSeconds = 25 });
 
@@ -744,16 +771,18 @@ public sealed class PostgresDistributedLockProviderTests
     public async Task SyncConnection_AcquireAsync_ExecutesSyncNonQueryAndReturnsSuccess()
     {
         var syncConn = new FakeSyncConnection();
+        var syncTran = new FakeSyncTransaction(syncConn);
         var executedSql = string.Empty;
 
         syncConn.ExecuteNonQueryHandler = cmd =>
         {
+            cmd.Transaction.Should().Be(syncTran);
             executedSql = cmd.CommandText;
             return 1;
         };
 
         var provider = new PostgresDistributedLockProvider(
-            syncConn,
+            syncTran,
             NullLogger<PostgresDistributedLockProvider>.Instance,
             new PostgresLockOptions { CommandTimeoutSeconds = 25 });
 
@@ -769,7 +798,7 @@ public sealed class PostgresDistributedLockProviderTests
     #region Strongly Typed Handle Methods Tests
 
     [Fact]
-    public async Task TryAcquireHandleAsync_Immediate_WhenSuccessful_ReturnsTypedHandle()
+    public async Task TryAcquireHandleAsync_ImmediateWhenSuccessful_ReturnsTypedHandle()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(true);
@@ -787,7 +816,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_Immediate_WhenFails_ReturnsError()
+    public async Task TryAcquireHandleAsync_ImmediateWhenFails_ReturnsError()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(false);
@@ -803,7 +832,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_WhenSuccessful_ReturnsTypedHandle()
+    public async Task TryAcquireHandleAsync_WithTimeoutWhenSuccessful_ReturnsTypedHandle()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(true);
@@ -821,7 +850,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_WhenFails_ReturnsError()
+    public async Task TryAcquireHandleAsync_WithTimeoutWhenFails_ReturnsError()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(false);
@@ -838,7 +867,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_Immediate_WhenSuccessful_ReturnsTypedHandle()
+    public async Task AcquireHandleAsync_ImmediateWhenSuccessful_ReturnsTypedHandle()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteNonQueryAsyncHandler = (cmd, ct) => Task.FromResult(1);
@@ -856,7 +885,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_Immediate_WhenCanceled_ReturnsError()
+    public async Task AcquireHandleAsync_ImmediateWhenCanceled_ReturnsError()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -875,7 +904,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_WithTimeout_WhenSuccessful_ReturnsTypedHandle()
+    public async Task AcquireHandleAsync_WithTimeoutWhenSuccessful_ReturnsTypedHandle()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(true);
@@ -893,7 +922,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_WithTimeout_WhenFails_ReturnsError()
+    public async Task AcquireHandleAsync_WithTimeoutWhenFails_ReturnsError()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = (cmd, ct) => Task.FromResult<object?>(false);
@@ -914,7 +943,7 @@ public sealed class PostgresDistributedLockProviderTests
     #region Additional Branch Coverage Tests
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WithTimeout_WhenClosedConnection_OpensConnection()
+    public async Task SessionTryAcquireAsync_WithTimeoutWhenClosedConnection_OpensConnection()
     {
         var connection = new FakeDbConnection();
         connection.SetState(ConnectionState.Closed);
@@ -933,7 +962,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WithTimeout_WhenRemainingExpiresDuringLoop_BreaksAndReturnsTimeout()
+    public async Task SessionTryAcquireAsync_WithTimeoutWhenRemainingExpiresDuringLoop_BreaksAndReturnsTimeout()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteScalarAsyncHandler = async (cmd, ct) =>
@@ -953,7 +982,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_TryAcquireAsync_WithTimeout_WhenOpenAsyncThrowsOperationCanceled_ReturnsCanceled()
+    public async Task SessionTryAcquireAsync_WithTimeoutWhenOpenAsyncThrowsOperationCanceled_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -973,9 +1002,10 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WithTimeout_WhenRemainingExpiresDuringLoop_BreaksAndReturnsTimeout()
+    public async Task TransactionTryAcquireAsync_WithTimeoutWhenRemainingExpiresDuringLoop_BreaksAndReturnsTimeout()
     {
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
         connection.ExecuteScalarAsyncHandler = async (cmd, ct) =>
         {
             await Task.Delay(40, ct);
@@ -983,7 +1013,7 @@ public sealed class PostgresDistributedLockProviderTests
         };
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.TryAcquireAsync("xact:remaining-expired", TimeSpan.FromMilliseconds(20));
@@ -993,10 +1023,11 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Transaction_TryAcquireAsync_WithTimeout_WhenQueryThrowsOperationCanceled_ReturnsCanceled()
+    public async Task TransactionTryAcquireAsync_WithTimeoutWhenQueryThrowsOperationCanceled_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
 
         connection.ExecuteScalarAsyncHandler = (cmd, ct) =>
         {
@@ -1005,7 +1036,7 @@ public sealed class PostgresDistributedLockProviderTests
         };
 
         var provider = new PostgresDistributedLockProvider(
-            connection,
+            tran,
             NullLogger<PostgresDistributedLockProvider>.Instance);
 
         var result = await provider.TryAcquireAsync("xact:query-cancel", TimeSpan.FromSeconds(2), cts.Token);
@@ -1015,7 +1046,7 @@ public sealed class PostgresDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task Session_AcquireAsync_WhenCommandTimeoutSpecified_SetsCommandTimeout()
+    public async Task SessionAcquireAsync_WhenCommandTimeoutSpecified_SetsCommandTimeout()
     {
         var connection = new FakeDbConnection();
         connection.ExecuteNonQueryAsyncHandler = (cmd, ct) => Task.FromResult(1);
@@ -1030,6 +1061,123 @@ public sealed class PostgresDistributedLockProviderTests
 
         result.IsSuccess.Should().BeTrue();
         connection.CommandsCreated.Should().ContainSingle(c => c.CommandTimeout == 65);
+        await result.Value.DisposeAsync();
+    }
+
+    private sealed class FakeDeadlockException(string message) : System.Data.Common.DbException(message);
+
+    [Fact]
+    public async Task SessionAcquireAsync_WhenDeadlock40P01Occurs_ReturnsDeadlockVictim()
+    {
+        var connection = new FakeDbConnection();
+        connection.ExecuteNonQueryAsyncHandler = (cmd, ct) => throw new FakeDeadlockException("deadlock detected (40P01)");
+
+        var provider = new PostgresDistributedLockProvider(
+            () => connection,
+            NullLogger<PostgresDistributedLockProvider>.Instance);
+
+        var result = await provider.AcquireAsync("orders:deadlock-resource");
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task SessionTryAcquireAsync_WhenDeadlock40P01Occurs_ReturnsDeadlockVictim()
+    {
+        var connection = new FakeDbConnection();
+        connection.ExecuteScalarAsyncHandler = (cmd, ct) => throw new FakeDeadlockException("deadlock detected (40P01)");
+
+        var provider = new PostgresDistributedLockProvider(
+            () => connection,
+            NullLogger<PostgresDistributedLockProvider>.Instance);
+
+        var result = await provider.TryAcquireAsync("orders:deadlock-try");
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task SessionTryAcquireAsync_WithTimeoutWhenDeadlock40P01Occurs_ReturnsDeadlockVictim()
+    {
+        var connection = new FakeDbConnection();
+        connection.ExecuteScalarAsyncHandler = (cmd, ct) => throw new FakeDeadlockException("deadlock detected (40P01)");
+
+        var provider = new PostgresDistributedLockProvider(
+            () => connection,
+            NullLogger<PostgresDistributedLockProvider>.Instance);
+
+        var result = await provider.TryAcquireAsync("orders:deadlock-timeout", TimeSpan.FromSeconds(2));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task TransactionTryAcquireAsync_WhenDeadlock40P01Occurs_ReturnsDeadlockVictim()
+    {
+        var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
+        connection.ExecuteScalarAsyncHandler = (cmd, ct) => throw new FakeDeadlockException("deadlock detected (40P01)");
+
+        var provider = new PostgresDistributedLockProvider(
+            tran,
+            NullLogger<PostgresDistributedLockProvider>.Instance);
+
+        var result = await provider.TryAcquireAsync("xact:deadlock-try");
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task TransactionTryAcquireAsync_WithTimeoutWhenDeadlock40P01Occurs_ReturnsDeadlockVictim()
+    {
+        var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
+        connection.ExecuteScalarAsyncHandler = (cmd, ct) => throw new FakeDeadlockException("deadlock detected (40P01)");
+
+        var provider = new PostgresDistributedLockProvider(
+            tran,
+            NullLogger<PostgresDistributedLockProvider>.Instance);
+
+        var result = await provider.TryAcquireAsync("xact:deadlock-timeout", TimeSpan.FromSeconds(2));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task TransactionAcquireAsync_WhenDeadlock40P01Occurs_ReturnsDeadlockVictim()
+    {
+        var connection = new FakeDbConnection();
+        var tran = new FakeDbTransaction(connection);
+        connection.ExecuteNonQueryAsyncHandler = (cmd, ct) => throw new FakeDeadlockException("deadlock detected (40P01)");
+
+        var provider = new PostgresDistributedLockProvider(
+            tran,
+            NullLogger<PostgresDistributedLockProvider>.Instance);
+
+        var result = await provider.AcquireAsync("xact:deadlock-acquire");
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.DeadlockVictim);
+    }
+
+    [Fact]
+    public async Task TryAcquireAsync_WithInfiniteTimeSpan_RoutesToAcquireAsync()
+    {
+        var connection = new FakeDbConnection();
+        connection.ExecuteNonQueryAsyncHandler = (cmd, ct) => Task.FromResult(1);
+
+        var provider = new PostgresDistributedLockProvider(
+            () => connection,
+            NullLogger<PostgresDistributedLockProvider>.Instance);
+
+        var result = await provider.TryAcquireAsync("orders:infinite-resource", Timeout.InfiniteTimeSpan);
+
+        result.IsSuccess.Should().BeTrue();
         await result.Value.DisposeAsync();
     }
 

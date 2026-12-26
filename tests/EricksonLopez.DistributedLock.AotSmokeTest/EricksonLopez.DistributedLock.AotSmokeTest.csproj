@@ -16,6 +16,7 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>false</IsTestProject>
     <SonarQubeExclude>true</SonarQubeExclude>
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);IL2104;IL3000;IL3053</WarningsNotAsErrors>
   </PropertyGroup>
 
   <ItemGroup>

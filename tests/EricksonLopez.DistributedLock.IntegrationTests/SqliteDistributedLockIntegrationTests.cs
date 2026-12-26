@@ -118,8 +118,14 @@ public sealed class SqliteDistributedLockIntegrationTests : IDisposable
     [Fact]
     public async Task Sqlite_CrashSimulation_RecoversOrphanedExpiredLock()
     {
-        // Setup provider with short TTL of 1 second
-        var provider = new SqliteDistributedLockProvider(
+        // Setup crashed worker provider with 1-second TTL and disabled background renewal
+        // to simulate an abrupt process crash (SIGKILL/OOM) where the worker's renewal timer dies.
+        using var crashedWorkerProvider = new SqliteDistributedLockProvider(
+            () => new SqliteConnection(_connectionString),
+            NullLogger<SqliteDistributedLockProvider>.Instance,
+            new SqliteLockOptions { LockTtl = TimeSpan.FromSeconds(1), KeepaliveCadence = null });
+
+        using var survivorProvider = new SqliteDistributedLockProvider(
             () => new SqliteConnection(_connectionString),
             NullLogger<SqliteDistributedLockProvider>.Instance,
             new SqliteLockOptions { LockTtl = TimeSpan.FromSeconds(1) });
@@ -127,13 +133,13 @@ public sealed class SqliteDistributedLockIntegrationTests : IDisposable
         const string resource = "crash:sqlite:orphaned-worker";
 
         // Step 1: Worker 1 acquires lock
-        var lock1 = await provider.TryAcquireAsync(resource);
+        var lock1 = await crashedWorkerProvider.TryAcquireAsync(resource);
         lock1.IsSuccess.Should().BeTrue();
 
         // Step 2: Worker 1 "crashes" abruptly (SIGKILL/OOM) -> DisposeAsync() is NEVER called!
 
         // Step 3: Worker 2 immediately tries to acquire and fails (lock is still actively leased)
-        var lock2Immediate = await provider.TryAcquireAsync(resource);
+        var lock2Immediate = await survivorProvider.TryAcquireAsync(resource);
         lock2Immediate.IsFailure.Should().BeTrue();
         lock2Immediate.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
 
@@ -141,7 +147,7 @@ public sealed class SqliteDistributedLockIntegrationTests : IDisposable
         await Task.Delay(1200);
 
         // Step 5: Worker 2 attempts acquisition -> detects expired orphaned lock and reclaims it
-        var lock2Recovered = await provider.TryAcquireAsync(resource);
+        var lock2Recovered = await survivorProvider.TryAcquireAsync(resource);
         lock2Recovered.IsSuccess.Should().BeTrue();
         await lock2Recovered.Value.DisposeAsync();
     }

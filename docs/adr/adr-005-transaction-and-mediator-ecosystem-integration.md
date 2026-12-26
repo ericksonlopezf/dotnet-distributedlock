@@ -11,7 +11,7 @@ Accepted
 
 ---
 
-[← Previous: ADR-004](adr-004-opentelemetry-metrics-and-observability.md) | [Index](README.md)
+[← Previous: ADR-004](adr-004-opentelemetry-metrics-and-observability.md) | [Index](readme.md)
 
 ---
 
@@ -75,4 +75,4 @@ We equip `EricksonLopez.DistributedLock` with **architectural co-evolution** cap
 
 ---
 
-[← Previous: ADR-004](adr-004-opentelemetry-metrics-and-observability.md) | [Index](README.md)
+[← Previous: ADR-004](adr-004-opentelemetry-metrics-and-observability.md) | [Index](readme.md)

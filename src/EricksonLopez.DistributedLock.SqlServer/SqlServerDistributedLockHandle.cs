@@ -1,14 +1,13 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using System.Buffers;
-using System.Buffers.Binary;
 using System.Data;
 using System.Data.Common;
-using System.Security.Cryptography;
-using System.Text;
+using System.Diagnostics;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 
 namespace EricksonLopez.DistributedLock.SqlServer;
@@ -21,6 +20,8 @@ namespace EricksonLopez.DistributedLock.SqlServer;
 /// </remarks>
 public sealed class SqlServerDistributedLockHandle : IDistributedLockHandle
 {
+    private const string ProviderTag = "sqlserver";
+
     private readonly DbConnection _connection;
     private readonly string _lockResource;
     private readonly string _resourceId;
@@ -30,6 +31,7 @@ public sealed class SqlServerDistributedLockHandle : IDistributedLockHandle
     private readonly int _commandTimeoutSeconds;
     private readonly CancellationTokenSource _handleLostCts = new();
     private readonly CancellationTokenSource _disposalCts = new();
+    private readonly long _startTimestamp = Stopwatch.GetTimestamp();
     private readonly Task? _keepaliveTask;
     private int _isDisposed;
 
@@ -43,7 +45,8 @@ public sealed class SqlServerDistributedLockHandle : IDistributedLockHandle
     /// <param name="logger">The logger used to record diagnostic and telemetry information.</param>
     /// <param name="keepaliveCadence">The cadence for sending keepalive heartbeat queries, or <see langword="null"/> to disable keepalive.</param>
     /// <param name="commandTimeoutSeconds">The command timeout in seconds for lock queries.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="lockResource"/>, <paramref name="resourceId"/>, <paramref name="lockOwner"/>, or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="lockResource"/>, <paramref name="resourceId"/>, <paramref name="lockOwner"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="commandTimeoutSeconds"/> is negative.</exception>
     public SqlServerDistributedLockHandle(
         DbConnection connection,
         string lockResource,
@@ -58,26 +61,9 @@ public sealed class SqlServerDistributedLockHandle : IDistributedLockHandle
         _resourceId = resourceId ?? throw new ArgumentNullException(nameof(resourceId));
         _lockOwner = lockOwner ?? throw new ArgumentNullException(nameof(lockOwner));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        ArgumentOutOfRangeException.ThrowIfNegative(commandTimeoutSeconds);
         _commandTimeoutSeconds = commandTimeoutSeconds;
-
-        Span<byte> utf8Bytes = stackalloc byte[256];
-        byte[]? rented = null;
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-        Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
-        {
-            int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer[..count], hash);
-            _lockId = BinaryPrimitives.ReadInt64LittleEndian(hash);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
+        _lockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
 
         if (keepaliveCadence.HasValue && keepaliveCadence.Value > TimeSpan.Zero)
         {
@@ -101,16 +87,11 @@ public sealed class SqlServerDistributedLockHandle : IDistributedLockHandle
         {
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (Interlocked.CompareExchange(ref _isDisposed, 0, 0) != 0)
-                {
-                    break;
-                }
-
                 if (_connection.State != ConnectionState.Open)
                 {
                     _logger.LogWarning("SQL Server lock connection is no longer open for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
                     SafeCancelHandleLost();
-                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                     break;
                 }
 
@@ -129,7 +110,7 @@ public sealed class SqlServerDistributedLockHandle : IDistributedLockHandle
                 {
                     _logger.LogWarning(ex, "SQL Server lock keepalive failed for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
                     SafeCancelHandleLost();
-                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                     break;
                 }
             }
@@ -157,29 +138,14 @@ public sealed class SqlServerDistributedLockHandle : IDistributedLockHandle
         }
     }
 
-    private void ExecuteKeepalive(object? state)
-    {
-        if (Interlocked.CompareExchange(ref _isDisposed, 0, 0) != 0)
-        {
-            return;
-        }
-
-        try
-        {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "SELECT 1;";
-            cmd.CommandTimeout = _commandTimeoutSeconds;
-            cmd.ExecuteScalar();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "SQL Server lock keepalive failed for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
-            SafeCancelHandleLost();
-            DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
-        }
-    }
-
-    /// <inheritdoc />
+    /// <summary>
+    /// Asynchronously stops the keepalive monitor, releases the SQL Server application lock (<c>sys.sp_releaseapplock</c>), and disposes the dedicated connection.
+    /// </summary>
+    /// <remarks>
+    /// Calling this method multiple times is safe and idempotent; subsequent calls complete immediately.
+    /// If releasing the application lock fails, the connection pool is cleared before disposing the connection.
+    /// </remarks>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) lock release operation.</returns>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
@@ -206,15 +172,21 @@ public sealed class SqlServerDistributedLockHandle : IDistributedLockHandle
         finally
         {
             _disposalCts.Dispose();
-            _handleLostCts.Dispose();
 
+            var releaseSucceeded = true;
             try
             {
                 if (_connection.State == ConnectionState.Open)
                 {
                     await using var command = _connection.CreateCommand();
-                    command.CommandText = "EXEC sys.sp_releaseapplock @Resource = @Resource, @LockOwner = @LockOwner;";
+                    command.CommandText = "EXEC @Result = sys.sp_releaseapplock @Resource = @Resource, @LockOwner = @LockOwner;";
                     command.CommandTimeout = _commandTimeoutSeconds;
+
+                    var pResult = command.CreateParameter();
+                    pResult.ParameterName = "@Result";
+                    pResult.DbType = DbType.Int32;
+                    pResult.Direction = ParameterDirection.Output;
+                    command.Parameters.Add(pResult);
 
                     var pResource = command.CreateParameter();
                     pResource.ParameterName = "@Resource";
@@ -227,15 +199,37 @@ public sealed class SqlServerDistributedLockHandle : IDistributedLockHandle
                     command.Parameters.Add(pOwner);
 
                     await command.ExecuteNonQueryAsync().ConfigureAwait(false);
-                    _logger.LogInformation("Released SQL Server application lock for resource '{ResourceId}'.", _resourceId);
+                    var returnCode = pResult.Value is null or DBNull
+                        ? 0
+                        : (pResult.Value is int c ? c : Convert.ToInt32(pResult.Value, CultureInfo.InvariantCulture));
+
+                    if (returnCode < 0)
+                    {
+                        releaseSucceeded = false;
+                        _logger.LogWarning(
+                            "SQL Server sp_releaseapplock returned error code {ReturnCode} for resource '{ResourceId}'. Evicting pooled connection.",
+                            returnCode, _resourceId);
+                    }
+                    else if (_logger.IsEnabled(LogLevel.Debug))
+                    {
+                        _logger.LogDebug("Released SQL Server application lock for resource '{ResourceId}'.", _resourceId);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Error releasing SQL Server application lock for resource '{ResourceId}'. The connection will be closed.", _resourceId);
+                releaseSucceeded = false;
+                _logger.LogWarning(ex, "Error releasing SQL Server application lock for resource '{ResourceId}'. Evicting pooled connection.", _resourceId);
             }
             finally
             {
+                DistributedLockMetrics.RecordHoldDuration(_resourceId, DistributedLockMetrics.LockTypeSession, Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds, ProviderTag);
+
+                if (!releaseSucceeded && _connection is SqlConnection sqlConnection)
+                {
+                    SqlConnection.ClearPool(sqlConnection);
+                }
+
                 await _connection.DisposeAsync().ConfigureAwait(false);
             }
         }

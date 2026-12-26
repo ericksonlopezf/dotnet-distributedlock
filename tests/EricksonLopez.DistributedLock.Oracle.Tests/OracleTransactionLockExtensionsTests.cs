@@ -172,12 +172,12 @@ public sealed class OracleTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task AcquireInTransactionAsync_WithDbConnection_ReturnsLockAlreadyHeldWhenStatusNotZero()
+    public async Task AcquireInTransactionAsync_WithDbConnection_ReturnsDeadlockVictimWhenStatusTwo()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteNonQueryAsyncHandler = (cmd, _) =>
         {
-            cmd.Parameters["OutStatus"].Value = 2; // Deadlock / Busy
+            cmd.Parameters["OutStatus"].Value = 2; // Deadlock
             return Task.FromResult(1);
         };
 
@@ -185,7 +185,7 @@ public sealed class OracleTransactionLockExtensionsTests
         var result = await tx.AcquireInTransactionAsync("acq-invoice-100", NullLogger.Instance);
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.DeadlockVictim.Code);
     }
 
     [Fact]
@@ -225,7 +225,7 @@ public sealed class OracleTransactionLockExtensionsTests
         var result = await tx.AcquireInTransactionAsync("sync-acq-invoice", NullLogger.Instance);
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     [Fact]

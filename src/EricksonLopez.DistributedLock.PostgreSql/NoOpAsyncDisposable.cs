@@ -15,7 +15,7 @@ namespace EricksonLopez.DistributedLock.PostgreSql;
 /// and no mechanism to signal premature lock loss. Consequently, <see cref="HandleLostToken"/> returns
 /// <see cref="CancellationToken.None"/>. Consumers should link cancellation to the transaction lifetime.
 /// <para>
-/// <b>Implementation note</b>: Although this class is <see langword="public"/>, it is an implementation
+/// Implementation note: Although this class is <see langword="public"/>, it is an implementation
 /// detail of <see cref="PostgresDistributedLockProvider"/>. Consumers should interact with this handle
 /// through the <see cref="IDistributedLockHandle"/> interface, not by constructing it directly.
 /// </para>
@@ -39,6 +39,12 @@ public sealed class NoOpAsyncDisposable(string resourceId = "", long lockId = 0)
     /// <inheritdoc />
     public long LockId => lockId;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Completes immediately as a no-op because transaction-bound advisory locks are released automatically when the enclosing database transaction finishes.
+    /// </summary>
+    /// <remarks>
+    /// Calling this method multiple times is safe and idempotent; no database commands are issued during disposal.
+    /// </remarks>
+    /// <returns>A synchronously completed <see cref="ValueTask"/>.</returns>
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

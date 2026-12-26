@@ -179,7 +179,7 @@ public sealed class IDistributedLockProviderDefaultTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_WhenTryAcquireFails_ReturnsFailureError()
+    public async Task TryAcquireHandleAsync_WithTimeoutWhenTryAcquireFails_ReturnsFailureError()
     {
         var minimal = new MinimalLockProvider
         {
@@ -194,7 +194,7 @@ public sealed class IDistributedLockProviderDefaultTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_WhenResultIsAlreadyIDistributedLockHandle_ReturnsSameInstance()
+    public async Task TryAcquireHandleAsync_WithTimeoutWhenResultIsAlreadyIDistributedLockHandle_ReturnsSameInstance()
     {
         var typedHandle = new CustomTypedLockHandle { ResourceId = "orders:timeout-ok", LockId = 101 };
         var minimal = new MinimalLockProvider
@@ -210,7 +210,7 @@ public sealed class IDistributedLockProviderDefaultTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_WhenResultIsPlainIAsyncDisposable_WrapsInAdapter()
+    public async Task TryAcquireHandleAsync_WithTimeoutWhenResultIsPlainIAsyncDisposable_WrapsInAdapter()
     {
         var plainDisposable = new TestAsyncDisposable();
         var minimal = new MinimalLockProvider
@@ -282,7 +282,7 @@ public sealed class IDistributedLockProviderDefaultTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_WithTimeout_WhenAcquireFails_ReturnsFailureError()
+    public async Task AcquireHandleAsync_WithTimeoutWhenAcquireFails_ReturnsFailureError()
     {
         var minimal = new MinimalLockProvider
         {
@@ -297,7 +297,7 @@ public sealed class IDistributedLockProviderDefaultTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_WithTimeout_WhenResultIsAlreadyIDistributedLockHandle_ReturnsSameInstance()
+    public async Task AcquireHandleAsync_WithTimeoutWhenResultIsAlreadyIDistributedLockHandle_ReturnsSameInstance()
     {
         var typedHandle = new CustomTypedLockHandle { ResourceId = "typed:acquire-timeout", LockId = 777 };
         var minimal = new MinimalLockProvider
@@ -313,7 +313,7 @@ public sealed class IDistributedLockProviderDefaultTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_WithTimeout_WhenResultIsPlainIAsyncDisposable_WrapsInAdapter()
+    public async Task AcquireHandleAsync_WithTimeoutWhenResultIsPlainIAsyncDisposable_WrapsInAdapter()
     {
         var plainDisposable = new TestAsyncDisposable();
         var minimal = new MinimalLockProvider

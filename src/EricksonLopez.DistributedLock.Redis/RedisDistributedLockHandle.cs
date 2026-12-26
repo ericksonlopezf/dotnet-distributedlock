@@ -1,9 +1,6 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using System.Buffers;
-using System.Buffers.Binary;
-using System.Security.Cryptography;
-using System.Text;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
@@ -16,11 +13,13 @@ namespace EricksonLopez.DistributedLock.Redis;
 /// Represents an acquired distributed lock backed by Redis.
 /// </summary>
 /// <remarks>
-/// Releases the acquired Redis lock when disposed. An optional keepalive background loop
-/// can periodically renew the lock lease until disposal.
+/// Releases the acquired Redis lock via atomic <c>ReleaseLua</c> compare-and-delete when disposed.
+/// An optional keepalive background loop periodically renews the lock lease via atomic <c>RenewLua</c> until disposal.
 /// </remarks>
 public sealed class RedisDistributedLockHandle : IDistributedLockHandle
 {
+    private const string ProviderTag = "redis";
+
     private const string ReleaseLua =
         "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
@@ -32,10 +31,12 @@ public sealed class RedisDistributedLockHandle : IDistributedLockHandle
     private readonly RedisValue _lockValue;
     private readonly string _resourceId;
     private readonly long _lockId;
-    private readonly TimeSpan _expiry;
+    private readonly long _expiryMilliseconds;
     private readonly ILogger _logger;
+    private readonly long? _fencingToken;
     private readonly CancellationTokenSource _handleLostCts = new();
     private readonly CancellationTokenSource _disposalCts = new();
+    private readonly long _startTimestamp = Stopwatch.GetTimestamp();
     private readonly Task? _keepaliveTask;
     private int _isDisposed;
 
@@ -49,7 +50,9 @@ public sealed class RedisDistributedLockHandle : IDistributedLockHandle
     /// <param name="expiry">The lease duration for the lock.</param>
     /// <param name="logger">The logger used to record diagnostic and telemetry information.</param>
     /// <param name="keepaliveCadence">The cadence for renewing the lock lease, or <see langword="null"/> to disable keepalive renewal.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="database"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <param name="fencingToken">The monotonic fencing token associated with this lock lease, if any.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="database"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="expiry"/> is less than 1 millisecond.</exception>
     public RedisDistributedLockHandle(
         IDatabase database,
         RedisKey key,
@@ -57,33 +60,24 @@ public sealed class RedisDistributedLockHandle : IDistributedLockHandle
         string resourceId,
         TimeSpan expiry,
         ILogger logger,
-        TimeSpan? keepaliveCadence = null)
+        TimeSpan? keepaliveCadence = null,
+        long? fencingToken = null)
     {
         _database = database ?? throw new ArgumentNullException(nameof(database));
         _key = key;
         _lockValue = lockValue;
         _resourceId = resourceId ?? throw new ArgumentNullException(nameof(resourceId));
-        _expiry = expiry;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _fencingToken = fencingToken;
 
-        Span<byte> utf8Bytes = stackalloc byte[256];
-        byte[]? rented = null;
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-        Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
+        var expiryMs = (long)expiry.TotalMilliseconds;
+        if (expiryMs < 1)
         {
-            int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer[..count], hash);
-            _lockId = BinaryPrimitives.ReadInt64LittleEndian(hash);
+            throw new ArgumentOutOfRangeException(nameof(expiry), expiry, "Lease expiry must be at least 1 millisecond.");
         }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
+
+        _expiryMilliseconds = expiryMs;
+        _lockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
 
         if (keepaliveCadence.HasValue && keepaliveCadence.Value > TimeSpan.Zero)
         {
@@ -100,6 +94,9 @@ public sealed class RedisDistributedLockHandle : IDistributedLockHandle
     /// <inheritdoc />
     public CancellationToken HandleLostToken => _handleLostCts.Token;
 
+    /// <inheritdoc />
+    public long? FencingToken => _fencingToken;
+
     private async Task RunKeepaliveLoopAsync(TimeSpan cadence, CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(cadence);
@@ -107,17 +104,13 @@ public sealed class RedisDistributedLockHandle : IDistributedLockHandle
         {
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (Interlocked.CompareExchange(ref _isDisposed, 0, 0) != 0)
-                {
-                    break;
-                }
-
                 try
                 {
                     var evalResult = await _database.ScriptEvaluateAsync(
                         RenewLua,
                         [_key],
-                        [_lockValue, (long)_expiry.TotalMilliseconds])
+                        [_lockValue, _expiryMilliseconds],
+                        CommandFlags.DemandMaster)
                         .ConfigureAwait(false);
 
                     var result = (int)evalResult;
@@ -125,7 +118,7 @@ public sealed class RedisDistributedLockHandle : IDistributedLockHandle
                     {
                         _logger.LogWarning("Redis lock lease renewal failed for resource '{ResourceId}'. Lock was lost.", _resourceId);
                         SafeCancelHandleLost();
-                        DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                        DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                         break;
                     }
                 }
@@ -137,7 +130,7 @@ public sealed class RedisDistributedLockHandle : IDistributedLockHandle
                 {
                     _logger.LogWarning(ex, "Redis lock renewal error for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
                     SafeCancelHandleLost();
-                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                     break;
                 }
             }
@@ -165,7 +158,13 @@ public sealed class RedisDistributedLockHandle : IDistributedLockHandle
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Asynchronously stops the keepalive monitor and releases the Redis distributed lock key when still owned by this handle.
+    /// </summary>
+    /// <remarks>
+    /// Calling this method multiple times is safe and idempotent; subsequent calls complete immediately.
+    /// </remarks>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) lock release operation.</returns>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
@@ -192,16 +191,22 @@ public sealed class RedisDistributedLockHandle : IDistributedLockHandle
         finally
         {
             _disposalCts.Dispose();
-            _handleLostCts.Dispose();
 
             try
             {
-                await _database.ScriptEvaluateAsync(ReleaseLua, [_key], [_lockValue]).ConfigureAwait(false);
-                _logger.LogInformation("Released Redis lock for resource '{ResourceId}'.", _resourceId);
+                await _database.ScriptEvaluateAsync(ReleaseLua, [_key], [_lockValue], CommandFlags.DemandMaster).ConfigureAwait(false);
+                if (_logger.IsEnabled(LogLevel.Debug))
+                {
+                    _logger.LogDebug("Released Redis lock for resource '{ResourceId}'.", _resourceId);
+                }
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Error releasing Redis lock for resource '{ResourceId}'.", _resourceId);
+            }
+            finally
+            {
+                DistributedLockMetrics.RecordHoldDuration(_resourceId, DistributedLockMetrics.LockTypeSession, Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds, ProviderTag);
             }
         }
     }
