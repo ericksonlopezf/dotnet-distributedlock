@@ -10,7 +10,7 @@ namespace EricksonLopez.DistributedLock.PostgreSql.Tests;
 public sealed class NoOpAsyncDisposableTests
 {
     [Fact]
-    public async Task NoOpAsyncDisposable_InitializesPropertiesAndDisposesSafely()
+    public async Task NoOpAsyncDisposable_DefaultScenario_InitializesPropertiesAndDisposesSafely()
     {
         var handle = new NoOpAsyncDisposable("order-100", 555);
 

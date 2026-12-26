@@ -31,10 +31,23 @@ public sealed class FakeDbCommand : DbCommand
 
     public override void Cancel() { }
 
-    public override int ExecuteNonQuery() => ExecuteNonQueryHandler != null ? ExecuteNonQueryHandler(this) : 1;
+    private void EnsureActiveTransaction()
+    {
+        if (DbTransaction is FakeDbTransaction { IsCompleted: true })
+        {
+            throw new InvalidOperationException("This DbTransaction has completed; it is no longer usable.");
+        }
+    }
+
+    public override int ExecuteNonQuery()
+    {
+        EnsureActiveTransaction();
+        return ExecuteNonQueryHandler != null ? ExecuteNonQueryHandler(this) : 1;
+    }
 
     public override Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
     {
+        EnsureActiveTransaction();
         if (ExecuteNonQueryAsyncHandler != null)
         {
             return ExecuteNonQueryAsyncHandler(this, cancellationToken);
@@ -46,10 +59,15 @@ public sealed class FakeDbCommand : DbCommand
         return Task.FromResult(1);
     }
 
-    public override object? ExecuteScalar() => ExecuteScalarHandler != null ? ExecuteScalarHandler(this) : 0;
+    public override object? ExecuteScalar()
+    {
+        EnsureActiveTransaction();
+        return ExecuteScalarHandler != null ? ExecuteScalarHandler(this) : 0;
+    }
 
     public override Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken)
     {
+        EnsureActiveTransaction();
         if (ExecuteScalarAsyncHandler != null)
         {
             return ExecuteScalarAsyncHandler(this, cancellationToken);

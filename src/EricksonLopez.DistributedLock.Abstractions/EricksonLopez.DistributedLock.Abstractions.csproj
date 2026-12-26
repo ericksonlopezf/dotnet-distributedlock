@@ -14,4 +14,8 @@
     <PackageReference Include="EricksonLopez.Result" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\docs\nuget\readme-abstractions.md" Pack="true" PackagePath="README.md" />
+  </ItemGroup>
+
 </Project>

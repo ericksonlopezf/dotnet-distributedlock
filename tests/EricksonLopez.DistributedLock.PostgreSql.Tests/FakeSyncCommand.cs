@@ -14,7 +14,7 @@ namespace EricksonLopez.DistributedLock.PostgreSql.Tests;
 public sealed class FakeSyncCommand : IDbCommand
 {
     public string CommandText { get; set; } = string.Empty;
-    public int CommandTimeout { get; set; }
+    public int CommandTimeout { get; set; } = 30;
     public CommandType CommandType { get; set; }
     public IDbConnection? Connection { get; set; }
     public IDataParameterCollection Parameters { get; } = new FakeSyncParameterCollection();

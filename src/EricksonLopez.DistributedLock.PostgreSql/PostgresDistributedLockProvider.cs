@@ -3,8 +3,6 @@ using System;
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
@@ -20,39 +18,62 @@ namespace EricksonLopez.DistributedLock.PostgreSql;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>PgBouncer / Connection Pooler Incompatibility:</b> Session-level advisory locks (<c>pg_advisory_lock</c>)
+/// Preconditions and Determinism: <c>resourceId</c> is hashed deterministically via SHA-256 to a signed 64-bit key
+/// matching <see cref="PostgresAdvisoryTransactionLock.ComputeLockKey(string)"/> so session and transaction locks share
+/// the exact same advisory lock namespace.
+/// </para>
+/// <para>
+/// Consistency Boundary and Failure Model: Locks are serialized within the connected PostgreSQL primary instance's
+/// in-memory lock table (not replicated to read replicas). Contention, timeouts, cancellations, connection drops, and
+/// PostgreSQL deadlocks (<c>40P01</c>) surface explicitly via <see cref="DistributedLockErrors"/>.
+/// PostgreSQL advisory locks do not emit monotonic fencing tokens (<see cref="IDistributedLockHandle.FencingToken"/> is <see langword="null"/>).
+/// </para>
+/// <para>
+/// PgBouncer / Connection Pooler Incompatibility: Session-level advisory locks (<c>pg_advisory_lock</c>)
 /// are bound directly to the backend PostgreSQL server process (<c>backend_pid</c>). When using connection poolers like
 /// PgBouncer in <c>pool_mode = transaction</c> or <c>pool_mode = statement</c>, subsequent queries are multiplexed across
 /// different physical server processes, which can cause session locks to leak or become inaccessible from the original client connection.
 /// </para>
 /// <para>
 /// When operating behind PgBouncer with transaction-level pooling, always use transaction-scoped locks
-/// (<see cref="PostgresTransactionLockExtensions.TryAcquireInTransactionAsync(System.Data.IDbTransaction, string, Microsoft.Extensions.Logging.ILogger, System.Threading.CancellationToken)"/>)
-/// or connect to a dedicated pool configured with <c>pool_mode = session</c>.
+/// (<see cref="PostgresTransactionLockExtensions.TryAcquireInTransactionAsync(System.Data.IDbTransaction, string, Microsoft.Extensions.Logging.ILogger, System.Threading.CancellationToken)"/>
+/// or <see cref="PostgresAdvisoryTransactionLock"/>) or connect to a dedicated pool configured with <c>pool_mode = session</c>.
+/// </para>
+/// <para>
+/// Lease and Keepalive Semantics: Session locks have no server-side TTL and remain held until explicit unlock or
+/// backend connection termination; optional keepalive probes (<c>SELECT 1</c>) detect dead TCP sockets and cancel
+/// <see cref="IDistributedLockHandle.HandleLostToken"/>. Transaction-scoped locks release atomically upon <c>COMMIT</c> or <c>ROLLBACK</c>.
 /// </para>
 /// </remarks>
 public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
 {
+    private const string ProviderTag = "postgresql";
+
+    private readonly IDbTransaction? _transaction;
     private readonly IDbConnection? _connection;
     private readonly Func<DbConnection>? _connectionFactory;
     private readonly ILogger<PostgresDistributedLockProvider> _logger;
     private readonly PostgresLockOptions _options;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="PostgresDistributedLockProvider"/> class using an existing database connection for transaction-bound locks.
+    /// Initializes a new instance of the <see cref="PostgresDistributedLockProvider"/> class using an active database transaction for transaction-bound locks.
     /// </summary>
-    /// <param name="connection">The database connection used for ambient transaction locks.</param>
+    /// <param name="transaction">The active database transaction to which advisory locks will be bound.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="options">The configuration options for lock acquisition and keepalive.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connection"/> or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">The connection associated with <paramref name="transaction"/> is <see langword="null"/> or closed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
     public PostgresDistributedLockProvider(
-        IDbConnection connection,
+        IDbTransaction transaction,
         ILogger<PostgresDistributedLockProvider> logger,
         PostgresLockOptions? options = null)
     {
-        _connection = connection ?? throw new ArgumentNullException(nameof(connection));
+        _transaction = transaction ?? throw new ArgumentNullException(nameof(transaction));
+        _connection = transaction.Connection ?? throw new ArgumentException("The transaction connection is null or closed.", nameof(transaction));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _options = options ?? new PostgresLockOptions();
+        _options.Validate();
     }
 
     /// <summary>
@@ -61,7 +82,8 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
     /// <param name="connectionFactory">The delegate producing dedicated database connections per lock handle.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="options">The configuration options for lock acquisition and keepalive.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
     public PostgresDistributedLockProvider(
         Func<DbConnection> connectionFactory,
         ILogger<PostgresDistributedLockProvider> logger,
@@ -70,6 +92,7 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _options = options ?? new PostgresLockOptions();
+        _options.Validate();
     }
 
     /// <summary>
@@ -78,7 +101,8 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
     /// <param name="connectionFactory">The delegate producing dedicated database connections per lock handle.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="options">The configuration options accessor.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
     public PostgresDistributedLockProvider(
         Func<DbConnection> connectionFactory,
         ILogger<PostgresDistributedLockProvider> logger,
@@ -92,78 +116,10 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         string resourceId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
-
-        var lockId = GenerateLockId(resourceId);
-
-        if (_connectionFactory is not null)
-        {
-            var connection = _connectionFactory();
-            try
-            {
-                if (connection.State != ConnectionState.Open)
-                {
-                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-                }
-
-                var acquired = await ExecuteTryAdvisoryLockAsync(connection, "SELECT pg_try_advisory_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
-
-                if (acquired)
-                {
-                    _logger.LogInformation("Successfully acquired session-level advisory lock for resource '{ResourceId}'.", resourceId);
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
-                    return Result<IAsyncDisposable>.Success(
-                        new PostgresAdvisoryLockHandle(connection, lockId, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
-                }
-
-                _logger.LogWarning("Failed to acquire session-level advisory lock for resource '{ResourceId}'. It is currently held by another process.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "already_held");
-                await connection.DisposeAsync().ConfigureAwait(false);
-                return DistributedLockErrors.LockAlreadyHeld;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                await connection.DisposeAsync().ConfigureAwait(false);
-                return DistributedLockErrors.Canceled;
-            }
-            catch (Exception ex)
-            {
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "error");
-                _logger.LogError(ex, "Unexpected error acquiring session-level advisory lock for resource '{ResourceId}'.", resourceId);
-                await connection.DisposeAsync().ConfigureAwait(false);
-                throw;
-            }
-        }
-
-        _logger.LogDebug("Attempting to acquire transaction-bound advisory lock for resource '{ResourceId}' with lock ID {LockId}.", resourceId, lockId);
-
-        try
-        {
-            var xactAcquired = await ExecuteTryAdvisoryLockAsync(_connection!, "SELECT pg_try_advisory_xact_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
-
-            if (xactAcquired)
-            {
-                _logger.LogInformation("Successfully acquired transaction-bound advisory lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "acquired");
-                return Result<IAsyncDisposable>.Success(new NoOpAsyncDisposable(resourceId, lockId));
-            }
-
-            _logger.LogWarning("Failed to acquire transaction-bound advisory lock for resource '{ResourceId}'. It is currently held by another process.", resourceId);
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "already_held");
-            return DistributedLockErrors.LockAlreadyHeld;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "canceled");
-            return DistributedLockErrors.Canceled;
-        }
-        catch (Exception ex)
-        {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "error");
-            _logger.LogError(ex, "Unexpected error acquiring transaction-bound advisory lock for resource '{ResourceId}'.", resourceId);
-            throw;
-        }
+        var handleResult = await TryAcquireHandleAsync(resourceId, cancellationToken).ConfigureAwait(false);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <inheritdoc />
@@ -172,151 +128,10 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         TimeSpan timeout,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
-
-        if (timeout <= TimeSpan.Zero)
-        {
-            return await TryAcquireAsync(resourceId, cancellationToken).ConfigureAwait(false);
-        }
-
-        var lockId = GenerateLockId(resourceId);
-        var stopwatch = Stopwatch.StartNew();
-        var currentIntervalMs = _options.InitialPollingInterval.TotalMilliseconds;
-
-        if (_connectionFactory is not null)
-        {
-            var connection = _connectionFactory();
-            try
-            {
-                if (connection.State != ConnectionState.Open)
-                {
-                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-                }
-
-                _logger.LogDebug("Attempting to acquire session-level advisory lock for resource '{ResourceId}' with a timeout of {Timeout} ms.", resourceId, timeout.TotalMilliseconds);
-
-                while (stopwatch.Elapsed < timeout)
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        await connection.DisposeAsync().ConfigureAwait(false);
-                        DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                        return DistributedLockErrors.Canceled;
-                    }
-
-                    var acquired = await ExecuteTryAdvisoryLockAsync(connection, "SELECT pg_try_advisory_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
-
-                    if (acquired)
-                    {
-                        stopwatch.Stop();
-                        _logger.LogInformation("Successfully acquired session-level advisory lock for resource '{ResourceId}' after polling ({ElapsedMs} ms).", resourceId, stopwatch.ElapsedMilliseconds);
-                        DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
-                        DistributedLockMetrics.RecordWaitDuration(resourceId, "session", "acquired", stopwatch.Elapsed.TotalMilliseconds);
-                        return Result<IAsyncDisposable>.Success(
-                            new PostgresAdvisoryLockHandle(connection, lockId, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
-                    }
-
-                    var remaining = timeout - stopwatch.Elapsed;
-                    if (remaining <= TimeSpan.Zero)
-                    {
-                        break;
-                    }
-
-                    var delay = CalculateJitteredDelay(currentIntervalMs, _options.JitterRatio, remaining);
-                    currentIntervalMs = Math.Min(currentIntervalMs * 1.5, _options.MaxPollingInterval.TotalMilliseconds);
-
-                    try
-                    {
-                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        await connection.DisposeAsync().ConfigureAwait(false);
-                        DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                        return DistributedLockErrors.Canceled;
-                    }
-                }
-
-                stopwatch.Stop();
-                _logger.LogWarning("Timeout exceeded ({ElapsedMs} ms) while trying to acquire session-level advisory lock for resource '{ResourceId}'.", stopwatch.ElapsedMilliseconds, resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "timeout");
-                DistributedLockMetrics.RecordWaitDuration(resourceId, "session", "timeout", stopwatch.Elapsed.TotalMilliseconds);
-                await connection.DisposeAsync().ConfigureAwait(false);
-                return DistributedLockErrors.Timeout;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                await connection.DisposeAsync().ConfigureAwait(false);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                return DistributedLockErrors.Canceled;
-            }
-            catch (Exception ex)
-            {
-                await connection.DisposeAsync().ConfigureAwait(false);
-                _logger.LogError(ex, "Error during polling acquisition of session-level advisory lock for resource '{ResourceId}'.", resourceId);
-                throw;
-            }
-        }
-
-        _logger.LogDebug("Attempting to acquire transaction-bound advisory lock for resource '{ResourceId}' with a timeout of {Timeout} ms.", resourceId, timeout.TotalMilliseconds);
-
-        try
-        {
-            while (stopwatch.Elapsed < timeout)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "canceled");
-                    return DistributedLockErrors.Canceled;
-                }
-
-                var acquired = await ExecuteTryAdvisoryLockAsync(_connection!, "SELECT pg_try_advisory_xact_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
-
-                if (acquired)
-                {
-                    stopwatch.Stop();
-                    _logger.LogInformation("Successfully acquired transaction-bound advisory lock for resource '{ResourceId}' after polling ({ElapsedMs} ms).", resourceId, stopwatch.ElapsedMilliseconds);
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "acquired");
-                    DistributedLockMetrics.RecordWaitDuration(resourceId, "transaction", "acquired", stopwatch.Elapsed.TotalMilliseconds);
-                    return Result<IAsyncDisposable>.Success(new NoOpAsyncDisposable(resourceId, lockId));
-                }
-
-                var remaining = timeout - stopwatch.Elapsed;
-                if (remaining <= TimeSpan.Zero)
-                {
-                    break;
-                }
-
-                var delay = CalculateJitteredDelay(currentIntervalMs, _options.JitterRatio, remaining);
-                currentIntervalMs = Math.Min(currentIntervalMs * 1.5, _options.MaxPollingInterval.TotalMilliseconds);
-
-                try
-                {
-                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "canceled");
-                    return DistributedLockErrors.Canceled;
-                }
-            }
-
-            stopwatch.Stop();
-            _logger.LogWarning("Timeout exceeded ({ElapsedMs} ms) while trying to acquire transaction-bound advisory lock for resource '{ResourceId}'.", stopwatch.ElapsedMilliseconds, resourceId);
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "timeout");
-            DistributedLockMetrics.RecordWaitDuration(resourceId, "transaction", "timeout", stopwatch.Elapsed.TotalMilliseconds);
-            return DistributedLockErrors.Timeout;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "canceled");
-            return DistributedLockErrors.Canceled;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error during polling acquisition of transaction-bound advisory lock for resource '{ResourceId}'.", resourceId);
-            throw;
-        }
+        var handleResult = await TryAcquireHandleAsync(resourceId, timeout, cancellationToken).ConfigureAwait(false);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <inheritdoc />
@@ -324,110 +139,15 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         string resourceId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
-
-        var lockId = GenerateLockId(resourceId);
-        var stopwatch = Stopwatch.StartNew();
-
-        if (_connectionFactory is not null)
-        {
-            var connection = _connectionFactory();
-            try
-            {
-                if (connection.State != ConnectionState.Open)
-                {
-                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-                }
-
-                _logger.LogDebug("Blocking until session-level advisory lock is acquired for resource '{ResourceId}'.", resourceId);
-
-                await ExecuteBlockingAdvisoryLockAsync(connection, "SELECT pg_advisory_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
-
-                stopwatch.Stop();
-                _logger.LogInformation("Successfully acquired blocking session-level advisory lock for resource '{ResourceId}' (Wait: {ElapsedMs} ms).", resourceId, stopwatch.ElapsedMilliseconds);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
-                DistributedLockMetrics.RecordWaitDuration(resourceId, "session", "acquired", stopwatch.Elapsed.TotalMilliseconds);
-
-                return Result<IAsyncDisposable>.Success(
-                    new PostgresAdvisoryLockHandle(connection, lockId, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                await connection.DisposeAsync().ConfigureAwait(false);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                return DistributedLockErrors.Canceled;
-            }
-            catch (Exception ex)
-            {
-                await connection.DisposeAsync().ConfigureAwait(false);
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                    return DistributedLockErrors.Canceled;
-                }
-
-                _logger.LogError(ex, "Failed while blocking for session-level advisory lock on resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "error");
-                throw;
-            }
-        }
-
-        _logger.LogDebug("Blocking until transaction-bound advisory lock is acquired for resource '{ResourceId}'.", resourceId);
-
-        try
-        {
-            await ExecuteBlockingAdvisoryLockAsync(_connection!, "SELECT pg_advisory_xact_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
-
-            stopwatch.Stop();
-            _logger.LogInformation("Successfully acquired blocking transaction-bound advisory lock for resource '{ResourceId}' (Wait: {ElapsedMs} ms).", resourceId, stopwatch.ElapsedMilliseconds);
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "acquired");
-            DistributedLockMetrics.RecordWaitDuration(resourceId, "transaction", "acquired", stopwatch.Elapsed.TotalMilliseconds);
-
-            return Result<IAsyncDisposable>.Success(new NoOpAsyncDisposable(resourceId, lockId));
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "canceled");
-            return DistributedLockErrors.Canceled;
-        }
-        catch (Exception ex)
-        {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "canceled");
-                return DistributedLockErrors.Canceled;
-            }
-
-            _logger.LogError(ex, "Failed while blocking for transaction-bound advisory lock on resource '{ResourceId}'.", resourceId);
-            DistributedLockMetrics.RecordAcquisition(resourceId, "transaction", "error");
-            throw;
-        }
+        var handleResult = await AcquireHandleAsync(resourceId, cancellationToken).ConfigureAwait(false);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <summary>
     /// Acquires a distributed lock for the specified resource, blocking until granted or timeout expires.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>Branching behavior of this PostgreSQL-specific override:</b>
-    /// </para>
-    /// <list type="bullet">
-    /// <item>
-    ///   <description>
-    ///     When <paramref name="timeout"/> is <see cref="Timeout.InfiniteTimeSpan"/>: delegates directly to
-    ///     <see cref="AcquireAsync(string, CancellationToken)"/>, which issues <c>SELECT pg_advisory_lock(@LockId);</c>
-    ///     — a native server-side blocking call that suspends until the lock is granted.
-    ///   </description>
-    /// </item>
-    /// <item>
-    ///   <description>
-    ///     When <paramref name="timeout"/> is finite: delegates to <see cref="TryAcquireAsync(string, TimeSpan, CancellationToken)"/>,
-    ///     which uses jittered exponential polling (<see cref="PostgresLockOptions.JitterRatio"/>) until the
-    ///     deadline elapses or the lock is granted.
-    ///   </description>
-    /// </item>
-    /// </list>
-    /// </remarks>
     /// <param name="resourceId">The unique identifier of the resource to lock.</param>
     /// <param name="timeout">The maximum duration to wait for the lock. Pass <see cref="Timeout.InfiniteTimeSpan"/> for native blocking.</param>
     /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
@@ -440,13 +160,10 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         TimeSpan timeout,
         CancellationToken cancellationToken = default)
     {
-        if (timeout == Timeout.InfiniteTimeSpan)
-        {
-            return await AcquireAsync(resourceId, cancellationToken).ConfigureAwait(false);
-        }
-
-        // For bounded timeouts, utilize jittered polling to guarantee deterministic timeout enforcement across all PostgreSQL pooling modes
-        return await TryAcquireAsync(resourceId, timeout, cancellationToken).ConfigureAwait(false);
+        var handleResult = await AcquireHandleAsync(resourceId, timeout, cancellationToken).ConfigureAwait(false);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <inheritdoc cref="IDistributedLockProvider.TryAcquireHandleAsync(string, CancellationToken)" />
@@ -454,19 +171,103 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         string resourceId,
         CancellationToken cancellationToken = default)
     {
-        var result = await TryAcquireAsync(resourceId, cancellationToken).ConfigureAwait(false);
-        if (result.IsFailure)
+        var lockId = GenerateLockId(resourceId);
+        var startTimestamp = Stopwatch.GetTimestamp();
+
+        if (_connectionFactory is not null)
         {
-            return result.Error;
+            var connection = _connectionFactory();
+            var ownershipTransferred = false;
+            try
+            {
+                if (connection.State != ConnectionState.Open)
+                {
+                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                var acquired = await ExecuteTryAdvisoryLockAsync(connection, "SELECT pg_try_advisory_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
+                var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
+                if (acquired)
+                {
+                    ownershipTransferred = true;
+                    _logger.LogInformation("Successfully acquired session-level advisory lock for resource '{ResourceId}'.", resourceId);
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                    DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
+                    return Result<IDistributedLockHandle>.Success(
+                        new PostgresAdvisoryLockHandle(connection, lockId, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
+                }
+
+                _logger.LogDebug("Session-level advisory lock for resource '{ResourceId}' is currently held by another process.", resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAlreadyHeld, ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAlreadyHeld, elapsedMs, ProviderTag);
+                return DistributedLockErrors.LockAlreadyHeld;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusCanceled, ProviderTag);
+                return DistributedLockErrors.Canceled;
+            }
+            catch (Exception ex)
+            {
+                if (IsDeadlockException(ex))
+                {
+                    _logger.LogWarning(ex, "PostgreSQL advisory lock acquisition aborted as deadlock victim (40P01) for resource '{ResourceId}'.", resourceId);
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+                    return DistributedLockErrors.DeadlockVictim;
+                }
+
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusError, ProviderTag);
+                _logger.LogError(ex, "Unexpected error acquiring session-level advisory lock for resource '{ResourceId}'.", resourceId);
+                throw;
+            }
+            finally
+            {
+                if (!ownershipTransferred)
+                {
+                    await connection.DisposeAsync().ConfigureAwait(false);
+                }
+            }
         }
 
-        if (result.Value is IDistributedLockHandle typedHandle)
-        {
-            return Result<IDistributedLockHandle>.Success(typedHandle);
-        }
+        EnsureActiveTransaction();
 
-        // Defensive fallback: should not occur with current providers, but guards against future extension.
-        return Result<IDistributedLockHandle>.Success(new NoOpAsyncDisposable(resourceId));
+        try
+        {
+            var xactAcquired = await ExecuteTryAdvisoryLockAsync(_connection!, "SELECT pg_try_advisory_xact_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
+            var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
+            if (xactAcquired)
+            {
+                _logger.LogInformation("Successfully acquired transaction-bound advisory lock for resource '{ResourceId}'.", resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
+                return Result<IDistributedLockHandle>.Success(new NoOpAsyncDisposable(resourceId, lockId));
+            }
+
+            _logger.LogDebug("Transaction-bound advisory lock for resource '{ResourceId}' is currently held by another process.", resourceId);
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAlreadyHeld, ProviderTag);
+            DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAlreadyHeld, elapsedMs, ProviderTag);
+            return DistributedLockErrors.LockAlreadyHeld;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusCanceled, ProviderTag);
+            return DistributedLockErrors.Canceled;
+        }
+        catch (Exception ex)
+        {
+            if (IsDeadlockException(ex))
+            {
+                _logger.LogWarning(ex, "PostgreSQL transaction-bound advisory lock acquisition aborted as deadlock victim (40P01) for resource '{ResourceId}'.", resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+                return DistributedLockErrors.DeadlockVictim;
+            }
+
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusError, ProviderTag);
+            _logger.LogError(ex, "Unexpected error acquiring transaction-bound advisory lock for resource '{ResourceId}'.", resourceId);
+            throw;
+        }
     }
 
     /// <inheritdoc cref="IDistributedLockProvider.TryAcquireHandleAsync(string, TimeSpan, CancellationToken)" />
@@ -475,19 +276,168 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         TimeSpan timeout,
         CancellationToken cancellationToken = default)
     {
-        var result = await TryAcquireAsync(resourceId, timeout, cancellationToken).ConfigureAwait(false);
-        if (result.IsFailure)
+        DistributedLockExtensions.ValidateResourceId(resourceId);
+        DistributedLockExtensions.ValidateTimeout(timeout);
+
+        if (timeout == Timeout.InfiniteTimeSpan)
         {
-            return result.Error;
+            return await AcquireHandleAsync(resourceId, cancellationToken).ConfigureAwait(false);
         }
 
-        if (result.Value is IDistributedLockHandle typedHandle)
+        var scopeTag = _connectionFactory is not null ? "session" : "transaction";
+        if (cancellationToken.IsCancellationRequested)
         {
-            return Result<IDistributedLockHandle>.Success(typedHandle);
+            DistributedLockMetrics.RecordAcquisition(resourceId, scopeTag, DistributedLockMetrics.StatusCanceled, ProviderTag);
+            return DistributedLockErrors.Canceled;
         }
 
-        // Defensive fallback: should not occur with current providers, but guards against future extension.
-        return Result<IDistributedLockHandle>.Success(new NoOpAsyncDisposable(resourceId));
+        var lockId = GenerateLockId(resourceId);
+        var startTimestamp = Stopwatch.GetTimestamp();
+        var currentIntervalMs = _options.InitialPollingInterval.TotalMilliseconds;
+
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (timeout > TimeSpan.Zero && timeout <= TimeSpan.FromMilliseconds(int.MaxValue))
+        {
+            deadlineCts.CancelAfter(timeout);
+        }
+
+        var attemptToken = deadlineCts.Token;
+
+        if (_connectionFactory is not null)
+        {
+            try
+            {
+                do
+                {
+                    var connection = _connectionFactory();
+                    var ownershipTransferred = false;
+                    try
+                    {
+                        if (connection.State != ConnectionState.Open)
+                        {
+                            await connection.OpenAsync(attemptToken).ConfigureAwait(false);
+                        }
+
+                        var acquired = await ExecuteTryAdvisoryLockAsync(connection, "SELECT pg_try_advisory_lock(@LockId);", lockId, attemptToken).ConfigureAwait(false);
+                        if (acquired)
+                        {
+                            var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+                            ownershipTransferred = true;
+                            if (_logger.IsEnabled(LogLevel.Information))
+                            {
+                                _logger.LogInformation("Successfully acquired session-level advisory lock for resource '{ResourceId}' after polling ({ElapsedMs} ms).", resourceId, (long)elapsed.TotalMilliseconds);
+                            }
+
+                            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                            DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, elapsed.TotalMilliseconds, ProviderTag);
+                            return Result<IDistributedLockHandle>.Success(
+                                new PostgresAdvisoryLockHandle(connection, lockId, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
+                        }
+                    }
+                    finally
+                    {
+                        if (!ownershipTransferred)
+                        {
+                            await connection.DisposeAsync().ConfigureAwait(false);
+                        }
+                    }
+
+                    var remaining = timeout - Stopwatch.GetElapsedTime(startTimestamp);
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        break;
+                    }
+
+                    var delay = CalculateJitteredDelay(currentIntervalMs, _options.JitterRatio, remaining);
+                    currentIntervalMs = Math.Min(currentIntervalMs * 2.0, _options.MaxPollingInterval.TotalMilliseconds);
+                    await Task.Delay(delay, attemptToken).ConfigureAwait(false);
+                }
+                while (true);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusCanceled, ProviderTag);
+                return DistributedLockErrors.Canceled;
+            }
+            catch (OperationCanceledException) when (deadlineCts.IsCancellationRequested)
+            {
+                // Deadline expired during slow connection open, query, or delay.
+            }
+            catch (Exception ex)
+            {
+                if (IsDeadlockException(ex))
+                {
+                    _logger.LogWarning(ex, "PostgreSQL advisory lock acquisition aborted as deadlock victim (40P01) for resource '{ResourceId}'.", resourceId);
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+                    return DistributedLockErrors.DeadlockVictim;
+                }
+
+                _logger.LogError(ex, "Error during polling acquisition of session-level advisory lock for resource '{ResourceId}'.", resourceId);
+                throw;
+            }
+
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusTimeout, ProviderTag);
+            DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusTimeout, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds, ProviderTag);
+            return DistributedLockErrors.Timeout;
+        }
+
+        EnsureActiveTransaction();
+
+        try
+        {
+            do
+            {
+                var acquired = await ExecuteTryAdvisoryLockAsync(_connection!, "SELECT pg_try_advisory_xact_lock(@LockId);", lockId, attemptToken).ConfigureAwait(false);
+                if (acquired)
+                {
+                    var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+                    if (_logger.IsEnabled(LogLevel.Information))
+                    {
+                        _logger.LogInformation("Successfully acquired transaction-bound advisory lock for resource '{ResourceId}' after polling ({ElapsedMs} ms).", resourceId, (long)elapsed.TotalMilliseconds);
+                    }
+
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                    DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, elapsed.TotalMilliseconds, ProviderTag);
+                    return Result<IDistributedLockHandle>.Success(new NoOpAsyncDisposable(resourceId, lockId));
+                }
+
+                var remaining = timeout - Stopwatch.GetElapsedTime(startTimestamp);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                var delay = CalculateJitteredDelay(currentIntervalMs, _options.JitterRatio, remaining);
+                currentIntervalMs = Math.Min(currentIntervalMs * 2.0, _options.MaxPollingInterval.TotalMilliseconds);
+                await Task.Delay(delay, attemptToken).ConfigureAwait(false);
+            }
+            while (true);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusCanceled, ProviderTag);
+            return DistributedLockErrors.Canceled;
+        }
+        catch (OperationCanceledException) when (deadlineCts.IsCancellationRequested)
+        {
+            // Deadline expired.
+        }
+        catch (Exception ex)
+        {
+            if (IsDeadlockException(ex))
+            {
+                _logger.LogWarning(ex, "PostgreSQL transaction-bound advisory lock acquisition aborted as deadlock victim (40P01) for resource '{ResourceId}'.", resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+                return DistributedLockErrors.DeadlockVictim;
+            }
+
+            _logger.LogError(ex, "Error during polling acquisition of transaction-bound advisory lock for resource '{ResourceId}'.", resourceId);
+            throw;
+        }
+
+        DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusTimeout, ProviderTag);
+        DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusTimeout, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds, ProviderTag);
+        return DistributedLockErrors.Timeout;
     }
 
     /// <inheritdoc cref="IDistributedLockProvider.AcquireHandleAsync(string, CancellationToken)" />
@@ -495,41 +445,117 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         string resourceId,
         CancellationToken cancellationToken = default)
     {
-        var result = await AcquireAsync(resourceId, cancellationToken).ConfigureAwait(false);
-        if (result.IsFailure)
+        var lockId = GenerateLockId(resourceId);
+        var startTimestamp = Stopwatch.GetTimestamp();
+
+        if (_connectionFactory is not null)
         {
-            return result.Error;
+            var connection = _connectionFactory();
+            var ownershipTransferred = false;
+            try
+            {
+                if (connection.State != ConnectionState.Open)
+                {
+                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                await ExecuteBlockingAdvisoryLockAsync(connection, "SELECT pg_advisory_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
+
+                var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+                ownershipTransferred = true;
+                if (_logger.IsEnabled(LogLevel.Information))
+                {
+                    _logger.LogInformation("Successfully acquired blocking session-level advisory lock for resource '{ResourceId}' (Wait: {ElapsedMs} ms).", resourceId, (long)elapsed.TotalMilliseconds);
+                }
+
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, elapsed.TotalMilliseconds, ProviderTag);
+
+                return Result<IDistributedLockHandle>.Success(
+                    new PostgresAdvisoryLockHandle(connection, lockId, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusCanceled, ProviderTag);
+                return DistributedLockErrors.Canceled;
+            }
+            catch (Exception ex)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusCanceled, ProviderTag);
+                    return DistributedLockErrors.Canceled;
+                }
+
+                if (IsDeadlockException(ex))
+                {
+                    _logger.LogWarning(ex, "PostgreSQL advisory lock acquisition aborted as deadlock victim (40P01) for resource '{ResourceId}'.", resourceId);
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+                    return DistributedLockErrors.DeadlockVictim;
+                }
+
+                _logger.LogError(ex, "Failed while blocking for session-level advisory lock on resource '{ResourceId}'.", resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusError, ProviderTag);
+                throw;
+            }
+            finally
+            {
+                if (!ownershipTransferred)
+                {
+                    await connection.DisposeAsync().ConfigureAwait(false);
+                }
+            }
         }
 
-        if (result.Value is IDistributedLockHandle typedHandle)
-        {
-            return Result<IDistributedLockHandle>.Success(typedHandle);
-        }
+        EnsureActiveTransaction();
 
-        // Defensive fallback: should not occur with current providers, but guards against future extension.
-        return Result<IDistributedLockHandle>.Success(new NoOpAsyncDisposable(resourceId));
+        try
+        {
+            await ExecuteBlockingAdvisoryLockAsync(_connection!, "SELECT pg_advisory_xact_lock(@LockId);", lockId, cancellationToken).ConfigureAwait(false);
+
+            var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                _logger.LogInformation("Successfully acquired blocking transaction-bound advisory lock for resource '{ResourceId}' (Wait: {ElapsedMs} ms).", resourceId, (long)elapsed.TotalMilliseconds);
+            }
+
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, ProviderTag);
+            DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, elapsed.TotalMilliseconds, ProviderTag);
+
+            return Result<IDistributedLockHandle>.Success(new NoOpAsyncDisposable(resourceId, lockId));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusCanceled, ProviderTag);
+            return DistributedLockErrors.Canceled;
+        }
+        catch (Exception ex)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusCanceled, ProviderTag);
+                return DistributedLockErrors.Canceled;
+            }
+
+            if (IsDeadlockException(ex))
+            {
+                _logger.LogWarning(ex, "PostgreSQL transaction-bound advisory lock acquisition aborted as deadlock victim (40P01) for resource '{ResourceId}'.", resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+                return DistributedLockErrors.DeadlockVictim;
+            }
+
+            _logger.LogError(ex, "Failed while blocking for transaction-bound advisory lock on resource '{ResourceId}'.", resourceId);
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusError, ProviderTag);
+            throw;
+        }
     }
 
     /// <inheritdoc cref="IDistributedLockProvider.AcquireHandleAsync(string, TimeSpan, CancellationToken)" />
-    public async Task<Result<IDistributedLockHandle>> AcquireHandleAsync(
+    public Task<Result<IDistributedLockHandle>> AcquireHandleAsync(
         string resourceId,
         TimeSpan timeout,
         CancellationToken cancellationToken = default)
-    {
-        var result = await AcquireAsync(resourceId, timeout, cancellationToken).ConfigureAwait(false);
-        if (result.IsFailure)
-        {
-            return result.Error;
-        }
-
-        if (result.Value is IDistributedLockHandle typedHandle)
-        {
-            return Result<IDistributedLockHandle>.Success(typedHandle);
-        }
-
-        // Defensive fallback: should not occur with current providers, but guards against future extension.
-        return Result<IDistributedLockHandle>.Success(new NoOpAsyncDisposable(resourceId));
-    }
+        => TryAcquireHandleAsync(resourceId, timeout, cancellationToken);
 
     /// <summary>
     /// Generates a deterministic 64-bit integer identifier from a string resource key.
@@ -537,34 +563,26 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
     /// <remarks>
     /// Uses SHA-256 to ensure uniform distribution across the entire signed 64-bit space.
     /// The first 8 bytes of the SHA-256 digest are read as a signed 64-bit integer using
-    /// <b>little-endian byte order</b> (<see cref="System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian"/>).
-    /// This byte order is significant for interoperability: any external system computing the same lock identifier
-    /// must apply the same endianness convention.
+    /// little-endian byte order (<see cref="System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian"/>).
     /// </remarks>
     /// <param name="resourceId">The unique identifier of the resource to convert.</param>
     /// <returns>A signed 64-bit integer suitable for PostgreSQL advisory lock functions.</returns>
-    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="resourceId"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="resourceId"/> exceeds <see cref="DistributedLockExtensions.MaxResourceIdByteLength"/> UTF-8 bytes.</exception>
     public static long GenerateLockId(string resourceId)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
+        DistributedLockExtensions.ValidateResourceId(resourceId);
+        return DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
+    }
 
-        Span<byte> utf8Bytes = stackalloc byte[256];
-        byte[]? rented = null;
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-        Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = System.Buffers.ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
+    private void EnsureActiveTransaction()
+    {
+        if (_transaction is null || _transaction.Connection is null)
         {
-            int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer[..count], hash);
-            return System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(hash);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                System.Buffers.ArrayPool<byte>.Shared.Return(rented);
-            }
+            throw new InvalidOperationException(
+                "Transaction-bound advisory locks (pg_advisory_xact_lock) require an active IDbTransaction to prevent immediate release under PostgreSQL autocommit mode. " +
+                "Pass an active IDbTransaction to PostgresDistributedLockProvider, use PostgresTransactionLockExtensions.TryAcquireInTransactionAsync, or provide a connectionFactory for session-level locks.");
         }
     }
 
@@ -586,6 +604,11 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         if (connection is DbConnection dbConnection)
         {
             await using var cmd = dbConnection.CreateCommand();
+            if (_transaction is DbTransaction dbTran)
+            {
+                cmd.Transaction = dbTran;
+            }
+
             cmd.CommandText = sql;
             var param = cmd.CreateParameter();
             param.ParameterName = "@LockId";
@@ -598,10 +621,15 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
             }
 
             var scalar = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-            return scalar is true || (scalar is bool b && b);
+            return scalar is true;
         }
 
         using var syncCmd = connection.CreateCommand();
+        if (_transaction is not null)
+        {
+            syncCmd.Transaction = _transaction;
+        }
+
         syncCmd.CommandText = sql;
         var syncParam = syncCmd.CreateParameter();
         syncParam.ParameterName = "@LockId";
@@ -613,8 +641,14 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
             syncCmd.CommandTimeout = _options.CommandTimeoutSeconds.Value;
         }
 
-        var result = syncCmd.ExecuteScalar();
-        return result is true || (result is bool syncB && syncB);
+        if (syncCmd is DbCommand dbCmd)
+        {
+            var scalar = await dbCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            return scalar is true;
+        }
+
+        var result = await Task.Run(() => syncCmd.ExecuteScalar(), cancellationToken).ConfigureAwait(false);
+        return result is true;
     }
 
     private async Task ExecuteBlockingAdvisoryLockAsync(
@@ -626,33 +660,60 @@ public sealed class PostgresDistributedLockProvider : IDistributedLockProvider
         if (connection is DbConnection dbConnection)
         {
             await using var cmd = dbConnection.CreateCommand();
+            if (_transaction is DbTransaction dbTran)
+            {
+                cmd.Transaction = dbTran;
+            }
+
             cmd.CommandText = sql;
             var param = cmd.CreateParameter();
             param.ParameterName = "@LockId";
             param.Value = lockId;
             cmd.Parameters.Add(param);
-
-            if (_options.CommandTimeoutSeconds.HasValue)
-            {
-                cmd.CommandTimeout = _options.CommandTimeoutSeconds.Value;
-            }
+            cmd.CommandTimeout = _options.CommandTimeoutSeconds ?? 0;
 
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
 
         using var syncCmd = connection.CreateCommand();
+        if (_transaction is not null)
+        {
+            syncCmd.Transaction = _transaction;
+        }
+
         syncCmd.CommandText = sql;
         var syncParam = syncCmd.CreateParameter();
         syncParam.ParameterName = "@LockId";
         syncParam.Value = lockId;
         syncCmd.Parameters.Add(syncParam);
+        syncCmd.CommandTimeout = _options.CommandTimeoutSeconds ?? 0;
 
-        if (_options.CommandTimeoutSeconds.HasValue)
+        if (syncCmd is DbCommand dbCmd)
         {
-            syncCmd.CommandTimeout = _options.CommandTimeoutSeconds.Value;
+            await dbCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return;
         }
 
-        syncCmd.ExecuteNonQuery();
+        await Task.Run(() => syncCmd.ExecuteNonQuery(), cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static bool IsDeadlockException(Exception ex)
+    {
+        if (ex is DbException dbEx)
+        {
+            if (string.Equals(dbEx.SqlState, "40P01", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (dbEx.Data["SqlState"] is "40P01")
+            {
+                return true;
+            }
+        }
+
+        return ex.Message.Contains("40P01", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("deadlock detected", StringComparison.OrdinalIgnoreCase);
     }
 }

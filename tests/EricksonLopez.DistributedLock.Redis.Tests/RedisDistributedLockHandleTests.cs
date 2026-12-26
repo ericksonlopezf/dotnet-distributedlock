@@ -64,7 +64,7 @@ public sealed class RedisDistributedLockHandleTests
     }
 
     [Fact]
-    public async Task Properties_ReturnExpectedValues()
+    public async Task Properties_DefaultScenario_ReturnExpectedValues()
     {
         const string resId = "test-res-props";
         var expectedLockId = BitConverter.ToInt64(SHA256.HashData(Encoding.UTF8.GetBytes(resId)), 0);
@@ -161,6 +161,7 @@ public sealed class RedisDistributedLockHandleTests
     }
 
     [Fact]
+    [Obsolete("Exercises StackExchange.Redis legacy overload signature mocked via NSubstitute.")]
     public async Task KeepaliveTimer_WhenRenewThrows_CancelsHandleLostToken()
     {
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
@@ -187,7 +188,7 @@ public sealed class RedisDistributedLockHandleTests
     }
 
     [Fact]
-    public async Task DisposeAsync_ReleasesLockAndIsIdempotent()
+    public async Task DisposeAsync_DefaultScenario_ReleasesLockAndIsIdempotent()
     {
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
             .Returns(Task.FromResult(RedisResult.Create((RedisValue)1, ResultType.Integer)));
@@ -220,6 +221,7 @@ public sealed class RedisDistributedLockHandleTests
     }
 
     [Fact]
+    [Obsolete("Exercises StackExchange.Redis legacy overload signature mocked via NSubstitute.")]
     public async Task DisposeAsync_WhenReleaseThrows_SwallowsExceptionAndLogsWarning()
     {
         _database.ScriptEvaluateAsync(Arg.Any<string>(), Arg.Any<RedisKey[]>(), Arg.Any<RedisValue[]>(), Arg.Any<CommandFlags>())
@@ -238,7 +240,7 @@ public sealed class RedisDistributedLockHandleTests
     }
 
     [Fact]
-    public async Task DisposeAsync_DisposesHandleLostCancellationTokenSource()
+    public async Task DisposeAsync_DoesNotDisposeHandleLostCancellationTokenSource_ToPreventObjectDisposedException()
     {
         var handle = new RedisDistributedLockHandle(
             _database,
@@ -252,6 +254,6 @@ public sealed class RedisDistributedLockHandleTests
         await handle.DisposeAsync();
 
         var act = () => token.WaitHandle;
-        act.Should().Throw<ObjectDisposedException>();
+        act.Should().NotThrow<ObjectDisposedException>();
     }
 }

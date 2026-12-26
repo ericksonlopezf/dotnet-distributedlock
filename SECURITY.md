@@ -6,10 +6,8 @@ We provide security patches, CVE mitigations, and critical vulnerability updates
 
 | Framework | Supported | Notes |
 |:---:|:---:|---|
-| .NET 10.0 | :white_check_mark: Yes | Current LTS Target |
-| .NET 9.0 | :white_check_mark: Yes | Active STS Target |
-| .NET 8.0 | :white_check_mark: Yes | Active LTS Target |
-| < .NET 8.0 | :x: No | End-of-Life (EOL) by Microsoft |
+| .NET 10.0 (`net10.0`) | :white_check_mark: Yes | Active Modern LTS Target (`v2.0.x`) |
+| < .NET 10.0 | :x: No | Superseded by Pure `.NET 10.0 LTS` baseline in `v2.0.0` |
 
 ---
 
@@ -40,9 +38,10 @@ Security and integrity are paramount for foundational distributed systems infras
 
 To ensure downstream consumers can trust binary artifacts published by this repository:
 
-1. **Deterministic Strong Name Signing**: Releases are cryptographically signed using a Strong Name Key (`EricksonLopez.snk`) during CI/CD execution.
-2. **Automated Publishing via GitHub Actions**: Packages are compiled and packed on clean GitHub-hosted runners under `/warnaserror` with embedded source links (`Microsoft.SourceLink.GitHub`).
-3. **NuGet Gallery Publishing**: Official releases are pushed exclusively from GitHub Actions workflows to [NuGet.org](https://www.nuget.org/packages?q=EricksonLopez.DistributedLock) with `--skip-duplicate` protection.
+1. **Dual Strong-Name Signing**: Local/PR builds use `<PublicSign>true</PublicSign>` with the public `.snk` blob (`EricksonLopez.snk`), while official release builds in `publish.yml` restore the full RSA private key from `secrets.SNK_KEY` (`PublicSign=false`).
+2. **NuGet Trusted Publishing (OIDC)**: Official releases authenticate to [NuGet.org](https://www.nuget.org/packages?q=EricksonLopez.DistributedLock) via OpenID Connect (`NuGet/login`) with `--skip-duplicate`, eliminating long-lived static NuGet API keys.
+3. **Sigstore Build Provenance Attestation**: Release workflows generate SLSA build provenance attestations (`actions/attest-build-provenance`) verifiable via `gh attestation verify`.
+4. **SourceLink & Dependency Auditing**: All packages embed SourceLink metadata (`Microsoft.SourceLink.GitHub`, `.snupkg`) and compile with `<NuGetAudit>true</NuGetAudit>`, `<NuGetAuditMode>all</NuGetAuditMode>`, and `<NuGetAuditLevel>low</NuGetAuditLevel>`.
 
 ---
 

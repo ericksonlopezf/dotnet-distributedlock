@@ -10,7 +10,7 @@ assignees: "ericksonlopezf"
 <!-- Example: EricksonLopez.DistributedLock.PostgreSql v1.0.0 -->
 - **Package**:
 - **Version**:
-- **Target Framework**: [.NET 8.0 / .NET 9.0 / .NET 10.0]
+- **Target Framework**: [.NET 10.0]
 - **Operating System**: [Linux / Windows / macOS]
 
 ### Underlying Storage Engine & Infrastructure

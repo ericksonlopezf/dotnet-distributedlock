@@ -22,18 +22,21 @@ public static class SqliteDistributedLockExtensions
     /// <param name="connectionFactory">The factory delegate that creates new database connections.</param>
     /// <param name="configure">An optional delegate to configure <see cref="SqliteLockOptions"/>.</param>
     /// <returns>The same <see cref="IServiceCollection"/> instance so that multiple calls can be chained.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="connectionFactory"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="connectionFactory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Configured <see cref="SqliteLockOptions"/> values are invalid.</exception>
     public static IServiceCollection AddSqliteDistributedLock(
         this IServiceCollection services,
         Func<DbConnection> connectionFactory,
         Action<SqliteLockOptions>? configure = null)
     {
-        ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(connectionFactory);
 
         services.AddOptions();
         if (configure is not null)
         {
+            var probe = new SqliteLockOptions();
+            configure(probe);
+            probe.Validate();
             services.Configure(configure);
         }
 
@@ -54,14 +57,14 @@ public static class SqliteDistributedLockExtensions
     /// <param name="connectionString">The connection string used to create SQLite connections.</param>
     /// <param name="configure">An optional delegate to configure <see cref="SqliteLockOptions"/>.</param>
     /// <returns>The same <see cref="IServiceCollection"/> instance so that multiple calls can be chained.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/></exception>
-    /// <exception cref="ArgumentException"><paramref name="connectionString"/> is empty or contains only white space</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="connectionString"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Configured <see cref="SqliteLockOptions"/> values are invalid.</exception>
     public static IServiceCollection AddSqliteDistributedLock(
         this IServiceCollection services,
         string connectionString,
         Action<SqliteLockOptions>? configure = null)
     {
-        ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
         return services.AddSqliteDistributedLock(

@@ -11,7 +11,7 @@ Accepted
 
 ---
 
-[← Previous: ADR-005](adr-005-transaction-and-mediator-ecosystem-integration.md) | [Index](README.md) | [Next: ADR-007 →](adr-007-test-project-symmetry-and-architecture-rules.md)
+[← Previous: ADR-005](adr-005-transaction-and-mediator-ecosystem-integration.md) | [Index](readme.md) | [Next: ADR-007 →](adr-007-test-project-symmetry-and-architecture-rules.md)
 
 ---
 
@@ -52,7 +52,7 @@ We adopt a decoupled **Package Segregation** topology, where each database diale
 
 1. **Zero Circular or Leaked Dependencies**: No dialect package references another dialect package. All dialects strictly reference `EricksonLopez.DistributedLock.Abstractions`.
 2. **Strict Native AOT and Trimming Compliance**: All projects configure `IsAotCompatible=true`, `EnableTrimAnalyzer=true`, and `TreatWarningsAsErrors=true`, compiling cleanly with zero trimming warnings.
-3. **Modern Multi-Targeting**: Simultaneous compilation across `net8.0`, `net9.0`, and `net10.0`.
+3. **Modern LTS Runtime Floor**: Pure `.NET 10.0 LTS` (`net10.0`) target baseline.
 4. **Cancellation and Disconnection Resilience**: All providers verify cooperative `CancellationToken` state both prior to issuing queries and across polling loops, deterministically returning `DistributedLockErrors.Canceled`.
 5. **Idiomatic Dependency Injection Extensions**: Each package exposes `Add<Dialect>DistributedLock` extension methods on `IServiceCollection`, supporting strongly typed configuration via `Action<<Dialect>LockOptions>`.
 6. **Transactional Lock Support**: Relational dialects (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`, `Sqlite`) provide extension methods on `IDbTransaction` (`TryAcquireInTransactionAsync` and `AcquireInTransactionAsync`) to bind lock lifetimes directly to the active database transaction scope.
@@ -73,4 +73,4 @@ We adopt a decoupled **Package Segregation** topology, where each database diale
 
 ---
 
-[← Previous: ADR-005](adr-005-transaction-and-mediator-ecosystem-integration.md) | [Index](README.md) | [Next: ADR-007 →](adr-007-test-project-symmetry-and-architecture-rules.md)
+[← Previous: ADR-005](adr-005-transaction-and-mediator-ecosystem-integration.md) | [Index](readme.md) | [Next: ADR-007 →](adr-007-test-project-symmetry-and-architecture-rules.md)

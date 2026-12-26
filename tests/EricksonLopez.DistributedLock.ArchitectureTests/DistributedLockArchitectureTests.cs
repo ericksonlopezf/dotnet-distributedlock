@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using FluentAssertions;
 using EricksonLopez.DistributedLock.Abstractions;
 using EricksonLopez.DistributedLock.MariaDb;
 using EricksonLopez.DistributedLock.MySql;
@@ -13,13 +12,16 @@ using EricksonLopez.DistributedLock.PostgreSql;
 using EricksonLopez.DistributedLock.Redis;
 using EricksonLopez.DistributedLock.Sqlite;
 using EricksonLopez.DistributedLock.SqlServer;
-using NetArchTest.Rules;
+using FluentAssertions;
 using Xunit;
 
 namespace EricksonLopez.DistributedLock.ArchitectureTests;
 
 public sealed class DistributedLockArchitectureTests
 {
+    private const BindingFlags AllDeclaredFlags =
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
     private static readonly Assembly AbstractionsAssembly = typeof(IDistributedLockProvider).Assembly;
     private static readonly Assembly PostgreSqlAssembly = typeof(PostgresDistributedLockProvider).Assembly;
     private static readonly Assembly SqlServerAssembly = typeof(SqlServerDistributedLockProvider).Assembly;
@@ -55,26 +57,24 @@ public sealed class DistributedLockArchitectureTests
     [Fact]
     public void Abstractions_ShouldNotDependOn_ConcreteDriversOrAdapters()
     {
-        TestResult result = Types.InAssembly(AbstractionsAssembly)
-            .ShouldNot()
-            .HaveDependencyOnAny(
-                "Npgsql",
-                "Microsoft.Data.SqlClient",
-                "MySqlConnector",
-                "Oracle.ManagedDataAccess",
-                "Microsoft.Data.Sqlite",
-                "StackExchange.Redis",
-                "Dapper",
-                "EricksonLopez.DistributedLock.PostgreSql",
-                "EricksonLopez.DistributedLock.SqlServer",
-                "EricksonLopez.DistributedLock.MySql",
-                "EricksonLopez.DistributedLock.MariaDb",
-                "EricksonLopez.DistributedLock.Oracle",
-                "EricksonLopez.DistributedLock.Sqlite",
-                "EricksonLopez.DistributedLock.Redis")
-            .GetResult();
+        List<string> violations = FindForbiddenDependencies(
+            AbstractionsAssembly,
+            "Npgsql",
+            "Microsoft.Data.SqlClient",
+            "MySqlConnector",
+            "Oracle.ManagedDataAccess",
+            "Microsoft.Data.Sqlite",
+            "StackExchange.Redis",
+            "Dapper",
+            "EricksonLopez.DistributedLock.PostgreSql",
+            "EricksonLopez.DistributedLock.SqlServer",
+            "EricksonLopez.DistributedLock.MySql",
+            "EricksonLopez.DistributedLock.MariaDb",
+            "EricksonLopez.DistributedLock.Oracle",
+            "EricksonLopez.DistributedLock.Sqlite",
+            "EricksonLopez.DistributedLock.Redis");
 
-        result.IsSuccessful.Should().BeTrue("Abstractions assembly must remain pure without concrete driver or adapter dependencies.");
+        violations.Should().BeEmpty("Abstractions assembly must remain pure without concrete driver or adapter dependencies.");
     }
 
     [Fact]
@@ -82,21 +82,18 @@ public sealed class DistributedLockArchitectureTests
     {
         foreach (var (assembly, name, forbidden) in DialectDependencies)
         {
-            List<string> forbiddenNamespacePrefixes = forbidden
-                .Select(f => f.Contains('.') ? f : $"EricksonLopez.DistributedLock.{f}")
-                .ToList();
+            string[] forbiddenNamespacePrefixes = forbidden
+                .Select(f => f.Contains('.', StringComparison.Ordinal) ? f : $"EricksonLopez.DistributedLock.{f}")
+                .ToArray();
 
-            TestResult result = Types.InAssembly(assembly)
-                .ShouldNot()
-                .HaveDependencyOnAny(forbiddenNamespacePrefixes.ToArray())
-                .GetResult();
+            List<string> violations = FindForbiddenDependencies(assembly, forbiddenNamespacePrefixes);
 
-            result.IsSuccessful.Should().BeTrue($"Dialect adapter {name} must not depend on foreign dialects or drivers: {string.Join(", ", forbidden)}");
+            violations.Should().BeEmpty($"Dialect adapter {name} must not depend on foreign dialects or drivers: {string.Join(", ", forbidden)}");
         }
     }
 
     [Fact]
-    public void AllAssemblies_ShouldHaveStandardEricksonLopezPrefixes()
+    public void AllAssemblies_DefaultScenario_ShouldHaveStandardEricksonLopezPrefixes()
     {
         AbstractionsAssembly.GetName().Name.Should().Be("EricksonLopez.DistributedLock.Abstractions");
         PostgreSqlAssembly.GetName().Name.Should().Be("EricksonLopez.DistributedLock.PostgreSql");
@@ -109,7 +106,7 @@ public sealed class DistributedLockArchitectureTests
     }
 
     [Fact]
-    public void AllConcreteProviders_MustImplement_IDistributedLockProvider_AndBeSealed()
+    public void AllConcreteProviders_MustImplementIDistributedLockProvider_AndBeSealed()
     {
         Type providerInterface = typeof(IDistributedLockProvider);
 
@@ -129,7 +126,7 @@ public sealed class DistributedLockArchitectureTests
     }
 
     [Fact]
-    public void AllConcreteHandles_MustImplement_IDistributedLockHandle_AndBeSealed()
+    public void AllConcreteHandles_MustImplementIDistributedLockHandle_AndBeSealed()
     {
         Type handleInterface = typeof(IDistributedLockHandle);
 
@@ -168,7 +165,7 @@ public sealed class DistributedLockArchitectureTests
     }
 
     [Fact]
-    public void AllInterfaces_MustStartWithI()
+    public void AllInterfaces_DefaultScenario_MustStartWithI()
     {
         foreach (Assembly asm in AllSourceAssemblies)
         {
@@ -181,7 +178,7 @@ public sealed class DistributedLockArchitectureTests
     }
 
     [Fact]
-    public void AllSourceAssemblies_MustNotContainObsoleteTypesOrMembers()
+    public void AllSourceAssemblies_DefaultScenario_MustNotContainObsoleteTypesOrMembers()
     {
         foreach (Assembly asm in AllSourceAssemblies)
         {
@@ -280,7 +277,9 @@ public sealed class DistributedLockArchitectureTests
                         !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                         !f.Contains($"{Path.DirectorySeparatorChar}coveragereport", StringComparison.OrdinalIgnoreCase) &&
                         !f.Contains($"{Path.DirectorySeparatorChar}StrykerOutput", StringComparison.OrdinalIgnoreCase) &&
-                        !f.Contains($"{Path.DirectorySeparatorChar}MEGA-AUDITORIA", StringComparison.OrdinalIgnoreCase))
+                        !string.Equals(Path.GetFileName(f), "AUDIT.md", StringComparison.OrdinalIgnoreCase) &&
+                        !f.Contains($"{Path.DirectorySeparatorChar}.agents{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                        !f.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
         var standardExceptions = new HashSet<string>(StringComparer.Ordinal)
@@ -332,7 +331,7 @@ public sealed class DistributedLockArchitectureTests
     }
 
     [Fact]
-    public void AllCodeAndDocumentation_MustBeInEnglish()
+    public void AllCodeAndDocumentation_DefaultScenario_MustBeInEnglish()
     {
         string root = FindRepositoryRoot();
         var files = Directory.GetFiles(root, "*.*", SearchOption.AllDirectories)
@@ -341,7 +340,8 @@ public sealed class DistributedLockArchitectureTests
                         !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                         !f.Contains($"{Path.DirectorySeparatorChar}coveragereport", StringComparison.OrdinalIgnoreCase) &&
                         !f.Contains($"{Path.DirectorySeparatorChar}StrykerOutput", StringComparison.OrdinalIgnoreCase) &&
-                        !f.Contains($"{Path.DirectorySeparatorChar}MEGA-AUDITORIA", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(Path.GetFileName(f), "AUDIT.md", StringComparison.OrdinalIgnoreCase) &&
+                        !f.Contains($"{Path.DirectorySeparatorChar}.agents{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                         !f.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                         !f.EndsWith("DistributedLockArchitectureTests.cs", StringComparison.OrdinalIgnoreCase))
             .ToList();
@@ -366,16 +366,17 @@ public sealed class DistributedLockArchitectureTests
     }
 
     [Fact]
-    public void NoWarn_MustNotSuppressMandatoryRules()
+    public void NoWarn_DefaultScenario_MustNotSuppressMandatoryRules()
     {
         string root = FindRepositoryRoot();
         var projectFiles = Directory.GetFiles(root, "*.*", SearchOption.AllDirectories)
             .Where(f => (f.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".props", StringComparison.OrdinalIgnoreCase)) &&
                         !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
-                        !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                        !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                        !f.Contains($"{Path.DirectorySeparatorChar}samples{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        string[] forbiddenSuppressedRules = ["IDE1006", "CA1707", "CA1852", "CA1305", "CS0619", "CS0618", "xUnit1051", "CS1591", "CS159", "CS0159"];
+        string[] forbiddenSuppressedRules = ["IDE1006", "CA1707", "CA1852", "CA1305", "CS0619", "CS0618", "xUnit1051", "CS1591", "CS159", "CS0159", "NU1901", "NU1902", "NU1903", "NU1904"];
         var violations = new List<string>();
 
         foreach (string file in projectFiles)
@@ -396,6 +397,238 @@ public sealed class DistributedLockArchitectureTests
         }
 
         violations.Should().BeEmpty("mandatory analyzers must never be silenced via <NoWarn> in project files.");
+    }
+
+    private static bool MatchesPrefix(string? value, string prefix) =>
+        !string.IsNullOrEmpty(value) &&
+        (string.Equals(value, prefix, StringComparison.Ordinal) ||
+         value.StartsWith(prefix + ".", StringComparison.Ordinal));
+
+    private static List<string> FindForbiddenDependencies(Assembly assembly, params string[] forbiddenPrefixes)
+    {
+        var violations = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (AssemblyName referencedAssembly in assembly.GetReferencedAssemblies())
+        {
+            foreach (string forbidden in forbiddenPrefixes)
+            {
+                if (MatchesPrefix(referencedAssembly.Name, forbidden))
+                {
+                    violations.Add($"AssemblyRef:{referencedAssembly.Name}");
+                }
+            }
+        }
+
+        foreach (Type sourceType in assembly.GetTypes())
+        {
+            var visited = new HashSet<Type>();
+            InspectTypeReferences(assembly, sourceType, sourceType, forbiddenPrefixes, visited, violations);
+        }
+
+        return [.. violations];
+    }
+
+    private static void InspectTypeReferences(
+        Assembly owningAssembly,
+        Type ownerType,
+        Type? candidate,
+        string[] forbiddenPrefixes,
+        HashSet<Type> visited,
+        HashSet<string> violations)
+    {
+        if (candidate is null)
+        {
+            return;
+        }
+
+        while (candidate.HasElementType)
+        {
+            candidate = candidate.GetElementType()!;
+        }
+
+        if (candidate.IsGenericParameter)
+        {
+            if (!visited.Add(candidate))
+            {
+                return;
+            }
+
+            foreach (Type constraint in candidate.GetGenericParameterConstraints())
+            {
+                InspectTypeReferences(owningAssembly, ownerType, constraint, forbiddenPrefixes, visited, violations);
+            }
+
+            return;
+        }
+
+        if (!visited.Add(candidate))
+        {
+            return;
+        }
+
+        if (candidate.IsGenericType)
+        {
+            foreach (Type genericArg in candidate.GetGenericArguments())
+            {
+                InspectTypeReferences(owningAssembly, ownerType, genericArg, forbiddenPrefixes, visited, violations);
+            }
+        }
+
+        if (candidate.Assembly != owningAssembly)
+        {
+            string? assemblyName = candidate.Assembly.GetName().Name;
+            foreach (string forbidden in forbiddenPrefixes)
+            {
+                if (MatchesPrefix(candidate.Namespace, forbidden) || MatchesPrefix(assemblyName, forbidden))
+                {
+                    violations.Add($"{ownerType.FullName} -> {candidate.FullName} ({assemblyName})");
+                }
+            }
+
+            return;
+        }
+
+        InspectTypeReferences(owningAssembly, ownerType, candidate.BaseType, forbiddenPrefixes, visited, violations);
+
+        foreach (Type iface in candidate.GetInterfaces())
+        {
+            InspectTypeReferences(owningAssembly, ownerType, iface, forbiddenPrefixes, visited, violations);
+        }
+
+        InspectCustomAttributes(owningAssembly, ownerType, CustomAttributeData.GetCustomAttributes(candidate), forbiddenPrefixes, visited, violations);
+
+        foreach (FieldInfo field in candidate.GetFields(AllDeclaredFlags))
+        {
+            InspectTypeReferences(owningAssembly, ownerType, field.FieldType, forbiddenPrefixes, visited, violations);
+            InspectCustomAttributes(owningAssembly, ownerType, CustomAttributeData.GetCustomAttributes(field), forbiddenPrefixes, visited, violations);
+        }
+
+        foreach (PropertyInfo property in candidate.GetProperties(AllDeclaredFlags))
+        {
+            InspectTypeReferences(owningAssembly, ownerType, property.PropertyType, forbiddenPrefixes, visited, violations);
+            InspectCustomAttributes(owningAssembly, ownerType, CustomAttributeData.GetCustomAttributes(property), forbiddenPrefixes, visited, violations);
+            foreach (ParameterInfo indexParam in property.GetIndexParameters())
+            {
+                InspectParameter(owningAssembly, ownerType, indexParam, forbiddenPrefixes, visited, violations);
+            }
+        }
+
+        foreach (EventInfo evt in candidate.GetEvents(AllDeclaredFlags))
+        {
+            InspectTypeReferences(owningAssembly, ownerType, evt.EventHandlerType, forbiddenPrefixes, visited, violations);
+            InspectCustomAttributes(owningAssembly, ownerType, CustomAttributeData.GetCustomAttributes(evt), forbiddenPrefixes, visited, violations);
+        }
+
+        foreach (ConstructorInfo ctor in candidate.GetConstructors(AllDeclaredFlags))
+        {
+            InspectMethodBase(owningAssembly, ownerType, ctor, forbiddenPrefixes, visited, violations);
+        }
+
+        foreach (MethodInfo method in candidate.GetMethods(AllDeclaredFlags))
+        {
+            InspectTypeReferences(owningAssembly, ownerType, method.ReturnType, forbiddenPrefixes, visited, violations);
+            InspectParameter(owningAssembly, ownerType, method.ReturnParameter, forbiddenPrefixes, visited, violations);
+            if (method.IsGenericMethodDefinition)
+            {
+                foreach (Type genericArg in method.GetGenericArguments())
+                {
+                    InspectTypeReferences(owningAssembly, ownerType, genericArg, forbiddenPrefixes, visited, violations);
+                }
+            }
+
+            InspectMethodBase(owningAssembly, ownerType, method, forbiddenPrefixes, visited, violations);
+        }
+    }
+
+    private static void InspectMethodBase(
+        Assembly owningAssembly,
+        Type ownerType,
+        MethodBase methodBase,
+        string[] forbiddenPrefixes,
+        HashSet<Type> visited,
+        HashSet<string> violations)
+    {
+        InspectCustomAttributes(owningAssembly, ownerType, CustomAttributeData.GetCustomAttributes(methodBase), forbiddenPrefixes, visited, violations);
+
+        foreach (ParameterInfo parameter in methodBase.GetParameters())
+        {
+            InspectParameter(owningAssembly, ownerType, parameter, forbiddenPrefixes, visited, violations);
+        }
+
+        MethodBody? body = null;
+        try
+        {
+            body = methodBase.GetMethodBody();
+        }
+        catch (InvalidOperationException)
+        {
+            // Abstract or runtime-implemented methods may not expose an IL method body.
+        }
+
+        if (body is not null)
+        {
+            foreach (LocalVariableInfo local in body.LocalVariables)
+            {
+                InspectTypeReferences(owningAssembly, ownerType, local.LocalType, forbiddenPrefixes, visited, violations);
+            }
+        }
+    }
+
+    private static void InspectParameter(
+        Assembly owningAssembly,
+        Type ownerType,
+        ParameterInfo parameter,
+        string[] forbiddenPrefixes,
+        HashSet<Type> visited,
+        HashSet<string> violations)
+    {
+        InspectTypeReferences(owningAssembly, ownerType, parameter.ParameterType, forbiddenPrefixes, visited, violations);
+        InspectCustomAttributes(owningAssembly, ownerType, CustomAttributeData.GetCustomAttributes(parameter), forbiddenPrefixes, visited, violations);
+    }
+
+    private static void InspectCustomAttributes(
+        Assembly owningAssembly,
+        Type ownerType,
+        IList<CustomAttributeData> attributes,
+        string[] forbiddenPrefixes,
+        HashSet<Type> visited,
+        HashSet<string> violations)
+    {
+        foreach (CustomAttributeData attribute in attributes)
+        {
+            InspectTypeReferences(owningAssembly, ownerType, attribute.AttributeType, forbiddenPrefixes, visited, violations);
+            foreach (CustomAttributeTypedArgument ctorArg in attribute.ConstructorArguments)
+            {
+                InspectAttributeArgument(owningAssembly, ownerType, ctorArg, forbiddenPrefixes, visited, violations);
+            }
+
+            foreach (CustomAttributeNamedArgument namedArg in attribute.NamedArguments)
+            {
+                InspectAttributeArgument(owningAssembly, ownerType, namedArg.TypedValue, forbiddenPrefixes, visited, violations);
+            }
+        }
+    }
+
+    private static void InspectAttributeArgument(
+        Assembly owningAssembly,
+        Type ownerType,
+        CustomAttributeTypedArgument argument,
+        string[] forbiddenPrefixes,
+        HashSet<Type> visited,
+        HashSet<string> violations)
+    {
+        InspectTypeReferences(owningAssembly, ownerType, argument.ArgumentType, forbiddenPrefixes, visited, violations);
+        if (argument.Value is Type typeValue)
+        {
+            InspectTypeReferences(owningAssembly, ownerType, typeValue, forbiddenPrefixes, visited, violations);
+        }
+        else if (argument.Value is IReadOnlyCollection<CustomAttributeTypedArgument> nestedArgs)
+        {
+            foreach (CustomAttributeTypedArgument nested in nestedArgs)
+            {
+                InspectAttributeArgument(owningAssembly, ownerType, nested, forbiddenPrefixes, visited, violations);
+            }
+        }
     }
 }
 

@@ -19,10 +19,10 @@ public sealed class FakeSyncTransaction : IDbTransaction
         IsolationLevel = isolationLevel;
     }
 
-    public IDbConnection? Connection { get; }
+    public IDbConnection? Connection { get; private set; }
     public IsolationLevel IsolationLevel { get; }
-    public void Commit() { }
+    public void Commit() => Connection = null;
     public void Dispose() { }
-    public void Rollback() { }
+    public void Rollback() => Connection = null;
 }
 

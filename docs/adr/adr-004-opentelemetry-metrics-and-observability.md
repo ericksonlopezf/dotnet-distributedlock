@@ -1,7 +1,7 @@
 # ADR-004: OpenTelemetry Metrics and Observability
 
 ## Status
-Accepted
+Accepted *(Amended by [ADR-009](adr-009-forensic-hardening-and-protocol-parity.md): `IncludeHighCardinalityTags = false` by default so `provider`, `lock_type`, and `status` remain bounded $O(1)$ dimensions unless high-cardinality `resource_id`/`lock_id` tags are explicitly opted in)*
 
 ## Date
 2026-09-03
@@ -11,7 +11,7 @@ Accepted
 
 ---
 
-[← Previous: ADR-003](adr-003-session-lock-keepalive-and-handle-lost-token.md) | [Index](README.md) | [Next: ADR-005 →](adr-005-transaction-and-mediator-ecosystem-integration.md)
+[← Previous: ADR-003](adr-003-session-lock-keepalive-and-handle-lost-token.md) | [Index](readme.md) | [Next: ADR-005 →](adr-005-transaction-and-mediator-ecosystem-integration.md)
 
 ---
 
@@ -42,10 +42,10 @@ We implement native **OpenTelemetry** metrics using the standard BCL diagnostic 
 
 ### 2.2. Performance and Trimming Considerations
 - Utilizing the standard `System.Diagnostics.Metrics.Meter` API ensures CPU and memory overhead is virtually zero when no listeners (metrics collectors) are registered.
-- No third-party packages (e.g. `OpenTelemetry.Api`) are referenced; the library relies on built-in runtime types in .NET 8, 9, and 10, guaranteeing trim-safety and zero reflection.
+- No third-party packages (e.g. `OpenTelemetry.Api`) are referenced; the library relies on built-in runtime types in .NET 10 LTS, guaranteeing trim-safety and zero reflection.
 
 ### 2.3. Host Integration
-Consuming applications can register metrics effortlessly via OpenTelemetry .NET:
+Consuming applications can register metrics via OpenTelemetry .NET:
 ```csharp
 services.AddOpenTelemetry()
     .WithMetrics(metrics => metrics
@@ -65,4 +65,4 @@ services.AddOpenTelemetry()
 
 ---
 
-[← Previous: ADR-003](adr-003-session-lock-keepalive-and-handle-lost-token.md) | [Index](README.md) | [Next: ADR-005 →](adr-005-transaction-and-mediator-ecosystem-integration.md)
+[← Previous: ADR-003](adr-003-session-lock-keepalive-and-handle-lost-token.md) | [Index](readme.md) | [Next: ADR-005 →](adr-005-transaction-and-mediator-ecosystem-integration.md)

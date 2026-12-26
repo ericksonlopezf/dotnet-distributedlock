@@ -11,7 +11,7 @@ Accepted
 
 ---
 
-[← Previous: ADR-007](adr-007-test-project-symmetry-and-architecture-rules.md) | [Index](README.md)
+[← Previous: ADR-007](adr-007-test-project-symmetry-and-architecture-rules.md) | [Index](readme.md)
 
 ---
 

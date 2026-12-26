@@ -12,11 +12,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace EricksonLopez.DistributedLock.Showcase.Cookbook;
 
-/// <summary>
-/// Recipe 12: Blocking overloads of TransactionLockExtensions and DbTransaction support.
-/// Problem: Need to acquire transactional lock and wait until resource is free,
-/// or demonstrate using the DbTransaction overload (instead of IDbTransaction).
-/// </summary>
 public static class Recipe12_TransactionLockBlockingOverloads
 {
     public static async Task RunAsync()
@@ -26,7 +21,7 @@ public static class Recipe12_TransactionLockBlockingOverloads
 
         var dbPath = Path.Combine(Path.GetTempPath(), "recipe12.db");
 
-        // -- 1. TryAcquireInTransactionAsync(IDbTransaction) -- base overload (already demonstrated in Recipe04)
+        // 1. TryAcquireInTransactionAsync(IDbTransaction) -- base overload (already demonstrated in Recipe04)
         ConsoleUi.PrintInfo("1. Verifying TryAcquireInTransactionAsync(IDbTransaction) -- base overload...");
         await using var conn1 = new SqliteConnection($"Data Source={dbPath};");
         await conn1.OpenAsync();
@@ -46,7 +41,7 @@ public static class Recipe12_TransactionLockBlockingOverloads
             ConsoleUi.PrintError($"Error: {tryResult.Error.Code}");
         }
 
-        // -- 2. TryAcquireInTransactionAsync(DbTransaction) -- DbTransaction overload (strongly typed base type)
+        // 2. TryAcquireInTransactionAsync(DbTransaction) -- DbTransaction overload (strongly typed base type)
         ConsoleUi.PrintInfo("2. TryAcquireInTransactionAsync(DbTransaction) -- strongly-typed DbTransaction base overload...");
         await using var conn2 = new SqliteConnection($"Data Source={dbPath};");
         await conn2.OpenAsync();
@@ -64,7 +59,7 @@ public static class Recipe12_TransactionLockBlockingOverloads
             await tx2.CommitAsync();
         }
 
-        // -- 3. AcquireInTransactionAsync(IDbTransaction) -- blocking overload (waits until acquired)
+        // 3. AcquireInTransactionAsync(IDbTransaction) -- blocking overload (waits until acquired)
         ConsoleUi.PrintInfo("3. AcquireInTransactionAsync(IDbTransaction) -- blocks until acquired (with CancellationToken)...");
         await using var conn3 = new SqliteConnection($"Data Source={dbPath};");
         await conn3.OpenAsync();
@@ -81,7 +76,7 @@ public static class Recipe12_TransactionLockBlockingOverloads
             ConsoleUi.PrintSuccess("Transaction committed.");
         }
 
-        // -- 4. AcquireInTransactionAsync(DbTransaction) -- blocking overload with DbTransaction
+        // 4. AcquireInTransactionAsync(DbTransaction) -- blocking overload with DbTransaction
         ConsoleUi.PrintInfo("4. AcquireInTransactionAsync(DbTransaction) -- blocking overload of DbTransaction base type...");
         await using var conn4 = new SqliteConnection($"Data Source={dbPath};");
         await conn4.OpenAsync();

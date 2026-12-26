@@ -47,7 +47,7 @@ public sealed class PostgresDistributedLockExtensionsTests
     }
 
     [Fact]
-    public void AddPostgresDistributedLock_DbConnectionFactory_WithoutConfigure_UsesDefaultOptions()
+    public void AddPostgresDistributedLock_DbConnectionFactoryWithoutConfigure_UsesDefaultOptions()
     {
         var services = new ServiceCollection();
         services.AddSingleton<ILogger<PostgresDistributedLockProvider>>(NullLogger<PostgresDistributedLockProvider>.Instance);
@@ -61,7 +61,7 @@ public sealed class PostgresDistributedLockExtensionsTests
     }
 
     [Fact]
-    public void AddPostgresDistributedLock_DbConnectionFactory_NullServices_ThrowsArgumentNullException()
+    public void AddPostgresDistributedLock_DbConnectionFactoryNullServices_ThrowsArgumentNullException()
     {
         IServiceCollection services = null!;
         var act = () => services.AddPostgresDistributedLock(sp => new FakeDbConnection());
@@ -69,7 +69,7 @@ public sealed class PostgresDistributedLockExtensionsTests
     }
 
     [Fact]
-    public void AddPostgresDistributedLock_DbConnectionFactory_NullFactory_ThrowsArgumentNullException()
+    public void AddPostgresDistributedLock_DbConnectionFactoryNullFactory_ThrowsArgumentNullException()
     {
         var services = new ServiceCollection();
         Func<IServiceProvider, DbConnection> factory = null!;
@@ -78,7 +78,7 @@ public sealed class PostgresDistributedLockExtensionsTests
     }
 
     [Fact]
-    public void AddPostgresDistributedLock_IDbConnectionFactory_ReturningDbConnection_RegistersAndResolvesProvider()
+    public void AddPostgresDistributedLock_IDbConnectionFactoryReturningDbConnection_RegistersAndResolvesProvider()
     {
         var services = new ServiceCollection();
         services.AddSingleton<ILogger<PostgresDistributedLockProvider>>(NullLogger<PostgresDistributedLockProvider>.Instance);
@@ -97,7 +97,7 @@ public sealed class PostgresDistributedLockExtensionsTests
     }
 
     [Fact]
-    public void AddPostgresDistributedLock_IDbConnectionFactory_ReturningSyncConnection_RegistersAndResolvesProvider()
+    public void AddPostgresDistributedLock_IDbConnectionFactoryReturningSyncConnection_RegistersAndResolvesProvider()
     {
         var services = new ServiceCollection();
         services.AddSingleton<ILogger<PostgresDistributedLockProvider>>(NullLogger<PostgresDistributedLockProvider>.Instance);
@@ -113,7 +113,7 @@ public sealed class PostgresDistributedLockExtensionsTests
     }
 
     [Fact]
-    public void AddPostgresDistributedLock_IDbConnectionFactory_NullServices_ThrowsArgumentNullException()
+    public void AddPostgresDistributedLock_IDbConnectionFactoryNullServices_ThrowsArgumentNullException()
     {
         IServiceCollection services = null!;
         Func<IServiceProvider, IDbConnection> factory = sp => new FakeSyncConnection();
@@ -122,7 +122,7 @@ public sealed class PostgresDistributedLockExtensionsTests
     }
 
     [Fact]
-    public void AddPostgresDistributedLock_IDbConnectionFactory_NullFactory_ThrowsArgumentNullException()
+    public void AddPostgresDistributedLock_IDbConnectionFactoryNullFactory_ThrowsArgumentNullException()
     {
         var services = new ServiceCollection();
         Func<IServiceProvider, IDbConnection> factory = null!;

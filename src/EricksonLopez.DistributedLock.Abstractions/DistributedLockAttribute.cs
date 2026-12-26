@@ -13,7 +13,8 @@ public sealed class DistributedLockAttribute : Attribute
     /// Initializes a new instance of the <see cref="DistributedLockAttribute"/> class with the specified resource key pattern.
     /// </summary>
     /// <param name="resourceKeyPattern">The template or literal key identifying the resource to lock.</param>
-    /// <exception cref="ArgumentException"><paramref name="resourceKeyPattern"/> is empty or contains only white space</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="resourceKeyPattern"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceKeyPattern"/> is empty or contains only white space.</exception>
     public DistributedLockAttribute(string resourceKeyPattern)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(resourceKeyPattern);
@@ -25,13 +26,24 @@ public sealed class DistributedLockAttribute : Attribute
     /// </summary>
     public string ResourceKeyPattern { get; }
 
+    private int _timeoutSeconds;
+
     /// <summary>
     /// Gets or sets the maximum duration in seconds to wait for lock acquisition.
     /// </summary>
     /// <remarks>
     /// A value of zero specifies an immediate, non-blocking acquisition attempt. Defaults to zero.
     /// </remarks>
-    public int TimeoutSeconds { get; set; }
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="value"/> is negative.</exception>
+    public int TimeoutSeconds
+    {
+        get => _timeoutSeconds;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _timeoutSeconds = value;
+        }
+    }
 
     /// <summary>
     /// Gets or sets a value indicating whether lock acquisition should block until granted.

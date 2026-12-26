@@ -1,238 +1,384 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using System.Globalization;
 using System.Data;
 using System.Data.Common;
-using System.Security.Cryptography;
-using System.Text;
+using System.Diagnostics;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
 using EricksonLopez.Result;
 using Microsoft.Extensions.Logging;
+using MySqlConnector;
 
 namespace EricksonLopez.DistributedLock.MySql;
 
 /// <summary>
-/// Provides extension methods for acquiring MySQL locks within active database transactions.
+/// Provides extension methods for acquiring MySQL user-level locks associated with active database transactions.
 /// </summary>
+/// <remarks>
+/// MySQL <c>GET_LOCK</c> user locks are session-scoped rather than transaction-scoped inside the MySQL engine:
+/// <c>COMMIT</c> and <c>ROLLBACK</c> do not automatically release <c>GET_LOCK</c>.
+/// Callers must always dispose the returned <see cref="IDistributedLockHandle"/> (for example via <c>await using</c>),
+/// which explicitly executes <c>SELECT RELEASE_LOCK(@Resource)</c> whether the transaction is still active, committed, or rolled back.
+/// </remarks>
 public static class MySqlTransactionLockExtensions
 {
     /// <summary>
-    /// Attempts to acquire an exclusive transaction-scoped lock on the specified MySQL transaction immediately.
+    /// Attempts to acquire an exclusive MySQL lock associated with the specified transaction immediately without waiting.
     /// </summary>
-    /// <param name="transaction">The active database transaction to bind the lock to.</param>
+    /// <param name="transaction">The active database transaction whose underlying connection will hold the lock.</param>
     /// <param name="resourceId">The unique identifier of the resource to lock.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
-    /// <returns>
-    /// A task representing the asynchronous operation. The task result contains a <see cref="Result{T}"/>
-    /// with an <see cref="IDistributedLockHandle"/> if the lock was acquired;
-    /// otherwise, a failure with <see cref="DistributedLockErrors.LockAlreadyHeld"/>.
-    /// </returns>
-    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> or <paramref name="logger"/> is <see langword="null"/></exception>
-    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space</exception>
-    /// <exception cref="InvalidOperationException">The connection associated with <paramref name="transaction"/> is <see langword="null"/></exception>
+    /// <returns>A result containing an <see cref="IDistributedLockHandle"/> if acquired; otherwise, an acquisition failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="resourceId"/> exceeds <see cref="DistributedLockExtensions.MaxResourceIdByteLength"/> UTF-8 bytes.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="transaction"/> has a <see langword="null"/> connection.</exception>
+    public static Task<Result<IDistributedLockHandle>> TryAcquireInTransactionAsync(
+        this IDbTransaction transaction,
+        string resourceId,
+        ILogger logger,
+        CancellationToken cancellationToken = default)
+        => TryAcquireInTransactionAsync(transaction, resourceId, logger, options: null, cancellationToken);
+
+    /// <summary>
+    /// Attempts to acquire an exclusive MySQL lock associated with the specified transaction immediately using explicit <see cref="MySqlLockOptions"/>.
+    /// </summary>
+    /// <param name="transaction">The active database transaction whose underlying connection will hold the lock.</param>
+    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
+    /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
+    /// <param name="options">Optional lock options controlling database scoping and timeouts so session and transaction keys match.</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
+    /// <returns>A result containing an <see cref="IDistributedLockHandle"/> if acquired; otherwise, an acquisition failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="resourceId"/> exceeds <see cref="DistributedLockExtensions.MaxResourceIdByteLength"/> UTF-8 bytes, or <paramref name="options"/> contains invalid settings.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="transaction"/> has a <see langword="null"/> connection.</exception>
     public static async Task<Result<IDistributedLockHandle>> TryAcquireInTransactionAsync(
         this IDbTransaction transaction,
         string resourceId,
         ILogger logger,
+        MySqlLockOptions? options,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(transaction);
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
+        DistributedLockExtensions.ValidateResourceId(resourceId);
         ArgumentNullException.ThrowIfNull(logger);
+        options?.Validate();
 
         var connection = transaction.Connection ?? throw new InvalidOperationException("Transaction connection cannot be null.");
-        var lockResource = NormalizeResourceKey(resourceId);
 
-        if (connection is DbConnection dbConn)
+        if (cancellationToken.IsCancellationRequested)
         {
-            await using var cmd = dbConn.CreateCommand();
-            cmd.Transaction = (DbTransaction)transaction;
-            cmd.CommandText = "SELECT GET_LOCK(@Resource, 0);";
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusCanceled, MySqlDistributedLockProvider.ProviderTag);
+            return DistributedLockErrors.Canceled;
+        }
 
-            var p = cmd.CreateParameter();
-            p.ParameterName = "@Resource";
-            p.Value = lockResource;
-            cmd.Parameters.Add(p);
+        var lockResource = MySqlDistributedLockProvider.NormalizeResourceKey(
+            MySqlDistributedLockProvider.GetScopedResourceId(resourceId, connection, options));
+        var startTimestamp = Stopwatch.GetTimestamp();
 
-            var res = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-            if (res is not null && !Convert.IsDBNull(res) && Convert.ToInt32(res, CultureInfo.InvariantCulture) == 1)
+        try
+        {
+            var acquired = await ExecuteTransactionGetLockChunkAsync(connection, transaction, lockResource, timeoutSeconds: 0, options, cancellationToken).ConfigureAwait(false);
+            var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
+            if (acquired)
             {
-                logger.LogInformation("Acquired transaction-scoped lock for resource '{ResourceId}'.", resourceId);
-                return Result<IDistributedLockHandle>.Success(new MySqlTransactionLockHandle(resourceId, connection, lockResource, logger));
+                logger.LogInformation("Acquired MySQL lock in transaction context for resource '{ResourceId}'.", resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, MySqlDistributedLockProvider.ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, elapsedMs, MySqlDistributedLockProvider.ProviderTag);
+                return Result<IDistributedLockHandle>.Success(
+                    new MySqlTransactionLockHandle(resourceId, connection, transaction, lockResource, logger, options?.CommandTimeoutSeconds ?? 30));
             }
 
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAlreadyHeld, MySqlDistributedLockProvider.ProviderTag);
+            DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAlreadyHeld, elapsedMs, MySqlDistributedLockProvider.ProviderTag);
             return DistributedLockErrors.LockAlreadyHeld;
         }
-
-        using var syncCmd = connection.CreateCommand();
-        syncCmd.Transaction = transaction;
-        syncCmd.CommandText = "SELECT GET_LOCK(@Resource, 0);";
-
-        var sp = syncCmd.CreateParameter();
-        sp.ParameterName = "@Resource";
-        sp.Value = lockResource;
-        syncCmd.Parameters.Add(sp);
-
-        var sres = syncCmd.ExecuteScalar();
-        if (sres is not null && !Convert.IsDBNull(sres) && Convert.ToInt32(sres, CultureInfo.InvariantCulture) == 1)
+        catch (MySqlException ex) when (MySqlDistributedLockProvider.IsDeadlockException(ex))
         {
-            logger.LogInformation("Acquired transaction-scoped lock for resource '{ResourceId}'.", resourceId);
-            return Result<IDistributedLockHandle>.Success(new MySqlTransactionLockHandle(resourceId, connection, lockResource, logger));
+            logger.LogWarning(ex, "MySQL transaction lock request for resource '{ResourceId}' aborted as deadlock victim ({ErrorCode}).", resourceId, ex.Number);
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusDeadlockVictim, MySqlDistributedLockProvider.ProviderTag);
+            return DistributedLockErrors.DeadlockVictim;
         }
-
-        return DistributedLockErrors.LockAlreadyHeld;
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusCanceled, MySqlDistributedLockProvider.ProviderTag);
+            return DistributedLockErrors.Canceled;
+        }
     }
 
     /// <summary>
-    /// Acquires an exclusive transaction-scoped lock on the specified MySQL transaction, blocking until granted.
+    /// Acquires an exclusive MySQL lock associated with the specified transaction, blocking until granted or canceled.
+    /// </summary>
+    /// <param name="transaction">The active database transaction whose underlying connection will hold the lock.</param>
+    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
+    /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
+    /// <returns>A result containing an <see cref="IDistributedLockHandle"/> if acquired; otherwise, an acquisition failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="resourceId"/> exceeds <see cref="DistributedLockExtensions.MaxResourceIdByteLength"/> UTF-8 bytes.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="transaction"/> has a <see langword="null"/> connection.</exception>
+    public static Task<Result<IDistributedLockHandle>> AcquireInTransactionAsync(
+        this IDbTransaction transaction,
+        string resourceId,
+        ILogger logger,
+        CancellationToken cancellationToken = default)
+        => AcquireInTransactionAsync(transaction, resourceId, logger, options: null, cancellationToken);
+
+    /// <summary>
+    /// Acquires an exclusive MySQL lock associated with the specified transaction using explicit <see cref="MySqlLockOptions"/>, blocking until granted or canceled.
+    /// </summary>
+    /// <param name="transaction">The active database transaction whose underlying connection will hold the lock.</param>
+    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
+    /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
+    /// <param name="options">Optional lock options controlling database scoping and chunk timeouts.</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
+    /// <returns>A result containing an <see cref="IDistributedLockHandle"/> if acquired; otherwise, an acquisition failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="resourceId"/> exceeds <see cref="DistributedLockExtensions.MaxResourceIdByteLength"/> UTF-8 bytes, or <paramref name="options"/> contains invalid settings.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="transaction"/> has a <see langword="null"/> connection.</exception>
+    public static async Task<Result<IDistributedLockHandle>> AcquireInTransactionAsync(
+        this IDbTransaction transaction,
+        string resourceId,
+        ILogger logger,
+        MySqlLockOptions? options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        DistributedLockExtensions.ValidateResourceId(resourceId);
+        ArgumentNullException.ThrowIfNull(logger);
+        options?.Validate();
+
+        var connection = transaction.Connection ?? throw new InvalidOperationException("Transaction connection cannot be null.");
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusCanceled, MySqlDistributedLockProvider.ProviderTag);
+            return DistributedLockErrors.Canceled;
+        }
+
+        var lockResource = MySqlDistributedLockProvider.NormalizeResourceKey(
+            MySqlDistributedLockProvider.GetScopedResourceId(resourceId, connection, options));
+        var chunkSeconds = Math.Max(1, options?.MaxAcquisitionTimeoutSeconds ?? 300);
+        var startTimestamp = Stopwatch.GetTimestamp();
+
+        try
+        {
+            while (true)
+            {
+                var chunkStart = Stopwatch.GetTimestamp();
+                var acquired = await ExecuteTransactionGetLockChunkAsync(connection, transaction, lockResource, chunkSeconds, options, cancellationToken).ConfigureAwait(false);
+                var chunkElapsed = Stopwatch.GetElapsedTime(chunkStart);
+                if (acquired)
+                {
+                    var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                    logger.LogInformation("Acquired blocking MySQL lock in transaction context for resource '{ResourceId}'.", resourceId);
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, MySqlDistributedLockProvider.ProviderTag);
+                    DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusAcquired, elapsedMs, MySqlDistributedLockProvider.ProviderTag);
+                    return Result<IDistributedLockHandle>.Success(
+                        new MySqlTransactionLockHandle(resourceId, connection, transaction, lockResource, logger, options?.CommandTimeoutSeconds ?? 30));
+                }
+
+                if (chunkElapsed < TimeSpan.FromSeconds(chunkSeconds * 0.5))
+                {
+                    var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusTimeout, MySqlDistributedLockProvider.ProviderTag);
+                    DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusTimeout, elapsedMs, MySqlDistributedLockProvider.ProviderTag);
+                    return DistributedLockErrors.Timeout;
+                }
+            }
+        }
+        catch (MySqlException ex) when (MySqlDistributedLockProvider.IsDeadlockException(ex))
+        {
+            logger.LogWarning(ex, "Blocking MySQL transaction lock request for resource '{ResourceId}' aborted as deadlock victim ({ErrorCode}).", resourceId, ex.Number);
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusDeadlockVictim, MySqlDistributedLockProvider.ProviderTag);
+            return DistributedLockErrors.DeadlockVictim;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeTransaction, DistributedLockMetrics.StatusCanceled, MySqlDistributedLockProvider.ProviderTag);
+            return DistributedLockErrors.Canceled;
+        }
+    }
+
+    /// <summary>
+    /// Attempts to acquire an exclusive MySQL lock associated with the specified <see cref="DbTransaction"/> immediately.
     /// </summary>
     /// <param name="transaction">The active database transaction to bind the lock to.</param>
     /// <param name="resourceId">The unique identifier of the resource to lock.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
-    /// <returns>
-    /// A task representing the asynchronous operation. The task result contains a <see cref="Result{T}"/>
-    /// with an <see cref="IDistributedLockHandle"/> if acquired; otherwise, the acquisition error.
-    /// </returns>
-    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> or <paramref name="logger"/> is <see langword="null"/></exception>
-    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space</exception>
-    /// <exception cref="InvalidOperationException">The connection associated with <paramref name="transaction"/> is <see langword="null"/></exception>
-    public static async Task<Result<IDistributedLockHandle>> AcquireInTransactionAsync(
-        this IDbTransaction transaction,
+    /// <returns>A result containing an <see cref="IDistributedLockHandle"/> if acquired; otherwise, an acquisition failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="resourceId"/> exceeds <see cref="DistributedLockExtensions.MaxResourceIdByteLength"/> UTF-8 bytes.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="transaction"/> has a <see langword="null"/> connection.</exception>
+    public static Task<Result<IDistributedLockHandle>> TryAcquireInTransactionAsync(
+        this DbTransaction transaction,
         string resourceId,
         ILogger logger,
         CancellationToken cancellationToken = default)
+        => TryAcquireInTransactionAsync((IDbTransaction)transaction, resourceId, logger, options: null, cancellationToken);
+
+    /// <summary>
+    /// Attempts to acquire an exclusive MySQL lock associated with the specified <see cref="DbTransaction"/> immediately using explicit <see cref="MySqlLockOptions"/>.
+    /// </summary>
+    /// <param name="transaction">The active database transaction to bind the lock to.</param>
+    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
+    /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
+    /// <param name="options">Optional lock options controlling database scoping and timeouts.</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
+    /// <returns>A result containing an <see cref="IDistributedLockHandle"/> if acquired; otherwise, an acquisition failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="resourceId"/> exceeds <see cref="DistributedLockExtensions.MaxResourceIdByteLength"/> UTF-8 bytes.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="transaction"/> has a <see langword="null"/> connection.</exception>
+    public static Task<Result<IDistributedLockHandle>> TryAcquireInTransactionAsync(
+        this DbTransaction transaction,
+        string resourceId,
+        ILogger logger,
+        MySqlLockOptions? options,
+        CancellationToken cancellationToken = default)
+        => TryAcquireInTransactionAsync((IDbTransaction)transaction, resourceId, logger, options, cancellationToken);
+
+    /// <summary>
+    /// Acquires an exclusive MySQL lock associated with the specified <see cref="DbTransaction"/>, blocking until granted or canceled.
+    /// </summary>
+    /// <param name="transaction">The active database transaction to bind the lock to.</param>
+    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
+    /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
+    /// <returns>A result containing an <see cref="IDistributedLockHandle"/> if acquired; otherwise, an acquisition failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="resourceId"/> exceeds <see cref="DistributedLockExtensions.MaxResourceIdByteLength"/> UTF-8 bytes.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="transaction"/> has a <see langword="null"/> connection.</exception>
+    public static Task<Result<IDistributedLockHandle>> AcquireInTransactionAsync(
+        this DbTransaction transaction,
+        string resourceId,
+        ILogger logger,
+        CancellationToken cancellationToken = default)
+        => AcquireInTransactionAsync((IDbTransaction)transaction, resourceId, logger, options: null, cancellationToken);
+
+    /// <summary>
+    /// Acquires an exclusive MySQL lock associated with the specified <see cref="DbTransaction"/> using explicit <see cref="MySqlLockOptions"/>, blocking until granted or canceled.
+    /// </summary>
+    /// <param name="transaction">The active database transaction to bind the lock to.</param>
+    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
+    /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
+    /// <param name="options">Optional lock options controlling database scoping and chunk timeouts.</param>
+    /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
+    /// <returns>A result containing an <see cref="IDistributedLockHandle"/> if acquired; otherwise, an acquisition failure.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="transaction"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="resourceId"/> exceeds <see cref="DistributedLockExtensions.MaxResourceIdByteLength"/> UTF-8 bytes.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="transaction"/> has a <see langword="null"/> connection.</exception>
+    public static Task<Result<IDistributedLockHandle>> AcquireInTransactionAsync(
+        this DbTransaction transaction,
+        string resourceId,
+        ILogger logger,
+        MySqlLockOptions? options,
+        CancellationToken cancellationToken = default)
+        => AcquireInTransactionAsync((IDbTransaction)transaction, resourceId, logger, options, cancellationToken);
+
+    private static async Task<bool> ExecuteTransactionGetLockChunkAsync(
+        IDbConnection connection,
+        IDbTransaction transaction,
+        string lockResource,
+        int timeoutSeconds,
+        MySqlLockOptions? options,
+        CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(transaction);
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
-        ArgumentNullException.ThrowIfNull(logger);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        var connection = transaction.Connection ?? throw new InvalidOperationException("Transaction connection cannot be null.");
-        var lockResource = NormalizeResourceKey(resourceId);
+        var baseTimeout = options?.CommandTimeoutSeconds ?? 30;
+        var cmdTimeout = timeoutSeconds <= 0
+            ? baseTimeout
+            : Math.Max(baseTimeout, timeoutSeconds + 15);
 
-        const int infiniteTimeout = int.MaxValue;
-
-        if (connection is DbConnection dbConn)
+        if (connection is DbConnection dbConn && transaction is DbTransaction dbTx)
         {
             await using var cmd = dbConn.CreateCommand();
-            cmd.Transaction = (DbTransaction)transaction;
-            cmd.CommandText = "SELECT GET_LOCK(@Resource, @Timeout);";
+            cmd.Transaction = dbTx;
+            cmd.CommandTimeout = cmdTimeout;
+            if (timeoutSeconds == 0)
+            {
+                cmd.CommandText = "SELECT GET_LOCK(@Resource, 0);";
+            }
+            else
+            {
+                cmd.CommandText = "SELECT GET_LOCK(@Resource, @Timeout);";
+                var pTimeout = cmd.CreateParameter();
+                pTimeout.ParameterName = "@Timeout";
+                pTimeout.Value = timeoutSeconds;
+                cmd.Parameters.Add(pTimeout);
+            }
 
             var pRes = cmd.CreateParameter();
             pRes.ParameterName = "@Resource";
             pRes.Value = lockResource;
             cmd.Parameters.Add(pRes);
 
-            var pTimeout = cmd.CreateParameter();
-            pTimeout.ParameterName = "@Timeout";
-            pTimeout.Value = infiniteTimeout;
-            cmd.Parameters.Add(pTimeout);
-
             var res = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-            if (res is not null && !Convert.IsDBNull(res) && Convert.ToInt32(res, CultureInfo.InvariantCulture) == 1)
-            {
-                logger.LogInformation("Acquired transaction-scoped lock for resource '{ResourceId}'.", resourceId);
-                return Result<IDistributedLockHandle>.Success(new MySqlTransactionLockHandle(resourceId, connection, lockResource, logger));
-            }
-
-            return DistributedLockErrors.LockAlreadyHeld;
+            return MySqlDistributedLockProvider.InterpretGetLockScalar(res, lockResource);
         }
 
         using var syncCmd = connection.CreateCommand();
         syncCmd.Transaction = transaction;
-        syncCmd.CommandText = "SELECT GET_LOCK(@Resource, @Timeout);";
+        syncCmd.CommandTimeout = cmdTimeout;
+        if (timeoutSeconds == 0)
+        {
+            syncCmd.CommandText = "SELECT GET_LOCK(@Resource, 0);";
+        }
+        else
+        {
+            syncCmd.CommandText = "SELECT GET_LOCK(@Resource, @Timeout);";
+            var sTimeout = syncCmd.CreateParameter();
+            sTimeout.ParameterName = "@Timeout";
+            sTimeout.Value = timeoutSeconds;
+            syncCmd.Parameters.Add(sTimeout);
+        }
 
         var sp = syncCmd.CreateParameter();
         sp.ParameterName = "@Resource";
         sp.Value = lockResource;
         syncCmd.Parameters.Add(sp);
 
-        var sTimeout = syncCmd.CreateParameter();
-        sTimeout.ParameterName = "@Timeout";
-        sTimeout.Value = infiniteTimeout;
-        syncCmd.Parameters.Add(sTimeout);
-
         var sres = syncCmd.ExecuteScalar();
-        if (sres is not null && !Convert.IsDBNull(sres) && Convert.ToInt32(sres, CultureInfo.InvariantCulture) == 1)
-        {
-            logger.LogInformation("Acquired transaction-scoped lock for resource '{ResourceId}'.", resourceId);
-            return Result<IDistributedLockHandle>.Success(new MySqlTransactionLockHandle(resourceId, connection, lockResource, logger));
-        }
-
-        return DistributedLockErrors.LockAlreadyHeld;
-    }
-
-    /// <summary>
-    /// Attempts to acquire an exclusive transaction-scoped lock on the specified <see cref="DbTransaction"/> immediately.
-    /// </summary>
-    /// <param name="transaction">The active database transaction to bind the lock to.</param>
-    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
-    /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
-    /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
-    /// <returns>
-    /// A task representing the asynchronous operation. The task result contains a <see cref="Result{T}"/>
-    /// with an <see cref="IDistributedLockHandle"/> if the lock was acquired;
-    /// otherwise, a failure with <see cref="DistributedLockErrors.LockAlreadyHeld"/>.
-    /// </returns>
-    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> or <paramref name="logger"/> is <see langword="null"/></exception>
-    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space</exception>
-    /// <exception cref="InvalidOperationException">The connection associated with <paramref name="transaction"/> is <see langword="null"/></exception>
-    public static Task<Result<IDistributedLockHandle>> TryAcquireInTransactionAsync(
-        this DbTransaction transaction,
-        string resourceId,
-        ILogger logger,
-        CancellationToken cancellationToken = default)
-        => TryAcquireInTransactionAsync((IDbTransaction)transaction, resourceId, logger, cancellationToken);
-
-    /// <summary>
-    /// Acquires an exclusive transaction-scoped lock on the specified <see cref="DbTransaction"/>, blocking until granted.
-    /// </summary>
-    /// <param name="transaction">The active database transaction to bind the lock to.</param>
-    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
-    /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
-    /// <param name="cancellationToken">A token that can be used to cancel the asynchronous operation.</param>
-    /// <returns>
-    /// A task representing the asynchronous operation. The task result contains a <see cref="Result{T}"/>
-    /// with an <see cref="IDistributedLockHandle"/> if acquired; otherwise, the acquisition error.
-    /// </returns>
-    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> or <paramref name="logger"/> is <see langword="null"/></exception>
-    /// <exception cref="ArgumentException"><paramref name="resourceId"/> is empty or contains only white space</exception>
-    /// <exception cref="InvalidOperationException">The connection associated with <paramref name="transaction"/> is <see langword="null"/></exception>
-    public static Task<Result<IDistributedLockHandle>> AcquireInTransactionAsync(
-        this DbTransaction transaction,
-        string resourceId,
-        ILogger logger,
-        CancellationToken cancellationToken = default)
-        => AcquireInTransactionAsync((IDbTransaction)transaction, resourceId, logger, cancellationToken);
-
-    private static string NormalizeResourceKey(string resourceId)
-    {
-        if (resourceId.Length <= 64)
-        {
-            return resourceId;
-        }
-
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(resourceId));
-        return Convert.ToHexString(hash);
+        return MySqlDistributedLockProvider.InterpretGetLockScalar(sres, lockResource);
     }
 
     private sealed class MySqlTransactionLockHandle : IDistributedLockHandle
     {
         private readonly IDbConnection _connection;
+        private readonly IDbTransaction? _transaction;
         private readonly string _lockResource;
         private readonly ILogger _logger;
+        private readonly int _commandTimeoutSeconds;
+        private readonly long _startTimestamp = Stopwatch.GetTimestamp();
         private int _isDisposed;
 
-        public MySqlTransactionLockHandle(string resourceId, IDbConnection connection, string lockResource, ILogger logger)
+        public MySqlTransactionLockHandle(
+            string resourceId,
+            IDbConnection connection,
+            IDbTransaction? transaction,
+            string lockResource,
+            ILogger logger,
+            int commandTimeoutSeconds)
         {
             ResourceId = resourceId;
-            LockId = BitConverter.ToInt64(SHA256.HashData(Encoding.UTF8.GetBytes(resourceId)), 0);
+            LockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
             _connection = connection;
+            _transaction = transaction;
             _lockResource = lockResource;
             _logger = logger;
+            _commandTimeoutSeconds = commandTimeoutSeconds;
         }
 
         public string ResourceId { get; }
@@ -246,37 +392,72 @@ public static class MySqlTransactionLockExtensions
                 return;
             }
 
+            var evictPool = false;
             try
             {
                 if (_connection.State == ConnectionState.Open)
                 {
-                    if (_connection is DbConnection dbConn)
+                    object? scalar;
+                    // CRITICAL (ELDL-003): Only bind cmd.Transaction when the transaction is still active
+                    // (_transaction.Connection is not null). After CommitAsync() or RollbackAsync(),
+                    // MySqlTransaction.Connection becomes null and MySqlConnector rejects commands bound to it!
+                    var activeTransaction = _transaction?.Connection is not null ? _transaction : null;
+
+                    if (_connection is DbConnection dbConn && (activeTransaction is null || activeTransaction is DbTransaction))
                     {
                         await using var cmd = dbConn.CreateCommand();
+                        if (activeTransaction is DbTransaction dbTx)
+                        {
+                            cmd.Transaction = dbTx;
+                        }
+
                         cmd.CommandText = "SELECT RELEASE_LOCK(@Resource);";
+                        cmd.CommandTimeout = _commandTimeoutSeconds;
                         var p = cmd.CreateParameter();
                         p.ParameterName = "@Resource";
                         p.Value = _lockResource;
                         cmd.Parameters.Add(p);
-                        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+                        scalar = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
                     }
                     else
                     {
                         using var cmd = _connection.CreateCommand();
+                        if (activeTransaction is not null)
+                        {
+                            cmd.Transaction = activeTransaction;
+                        }
+
                         cmd.CommandText = "SELECT RELEASE_LOCK(@Resource);";
+                        cmd.CommandTimeout = _commandTimeoutSeconds;
                         var p = cmd.CreateParameter();
                         p.ParameterName = "@Resource";
                         p.Value = _lockResource;
                         cmd.Parameters.Add(p);
-                        cmd.ExecuteNonQuery();
+                        scalar = cmd.ExecuteScalar();
+                    }
+
+                    if (scalar is not null && !Convert.IsDBNull(scalar) && Convert.ToInt32(scalar, CultureInfo.InvariantCulture) != 1)
+                    {
+                        _logger.LogWarning(
+                            "MySQL transaction RELEASE_LOCK returned {ReleaseResult} for resource '{ResourceId}'.",
+                            scalar, ResourceId);
                     }
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Error releasing MySQL lock for resource '{ResourceId}'.", ResourceId);
+                evictPool = true;
+                _logger.LogWarning(ex, "Error releasing MySQL lock for resource '{ResourceId}'. Evicting pooled connection.", ResourceId);
+            }
+            finally
+            {
+                DistributedLockMetrics.RecordHoldDuration(ResourceId, DistributedLockMetrics.LockTypeTransaction, Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds, MySqlDistributedLockProvider.ProviderTag);
+
+                if (evictPool && _connection is MySqlConnection mySqlConnection)
+                {
+                    await MySqlConnection.ClearPoolAsync(mySqlConnection).ConfigureAwait(false);
+                }
             }
         }
     }
 }
-

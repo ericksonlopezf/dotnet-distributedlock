@@ -30,7 +30,7 @@ public sealed class DistributedLockAttributeTests
     }
 
     [Fact]
-    public void Properties_CanBeCustomized()
+    public void Properties_DefaultScenario_CanBeCustomized()
     {
         var attr = new DistributedLockAttribute("resource:order:123")
         {
@@ -47,7 +47,7 @@ public sealed class DistributedLockAttributeTests
     }
 
     [Fact]
-    public void AttributeUsage_HasCorrectTargetsAndConstraints()
+    public void AttributeUsage_DefaultScenario_HasCorrectTargetsAndConstraints()
     {
         var usage = (AttributeUsageAttribute?)Attribute.GetCustomAttribute(
             typeof(DistributedLockAttribute),

@@ -1,15 +1,14 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using System.Buffers;
-using System.Buffers.Binary;
 using System.Data;
 using System.Data.Common;
-using System.Security.Cryptography;
-using System.Text;
+using System.Diagnostics;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
 using Microsoft.Extensions.Logging;
+using MySqlConnector;
 
 namespace EricksonLopez.DistributedLock.MariaDb;
 
@@ -18,6 +17,8 @@ namespace EricksonLopez.DistributedLock.MariaDb;
 /// </summary>
 public sealed class MariaDbDistributedLockHandle : IDistributedLockHandle
 {
+    private const string ProviderTag = "mariadb";
+
     private readonly DbConnection _connection;
     private readonly string _lockResource;
     private readonly string _resourceId;
@@ -26,6 +27,7 @@ public sealed class MariaDbDistributedLockHandle : IDistributedLockHandle
     private readonly int _commandTimeoutSeconds;
     private readonly CancellationTokenSource _handleLostCts = new();
     private readonly CancellationTokenSource _disposalCts = new();
+    private readonly long _startTimestamp = Stopwatch.GetTimestamp();
     private readonly Task? _keepaliveTask;
     private int _isDisposed;
 
@@ -38,7 +40,8 @@ public sealed class MariaDbDistributedLockHandle : IDistributedLockHandle
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="keepaliveCadence">The optional interval for heartbeat queries to detect dropped connections.</param>
     /// <param name="commandTimeoutSeconds">The command timeout in seconds for lock maintenance commands.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="lockResource"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="lockResource"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="commandTimeoutSeconds"/> is negative.</exception>
     public MariaDbDistributedLockHandle(
         DbConnection connection,
         string lockResource,
@@ -51,26 +54,9 @@ public sealed class MariaDbDistributedLockHandle : IDistributedLockHandle
         _lockResource = lockResource ?? throw new ArgumentNullException(nameof(lockResource));
         _resourceId = resourceId ?? throw new ArgumentNullException(nameof(resourceId));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        ArgumentOutOfRangeException.ThrowIfNegative(commandTimeoutSeconds);
         _commandTimeoutSeconds = commandTimeoutSeconds;
-
-        Span<byte> utf8Bytes = stackalloc byte[256];
-        byte[]? rented = null;
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-        Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
-        {
-            int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer[..count], hash);
-            _lockId = BinaryPrimitives.ReadInt64LittleEndian(hash);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
+        _lockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
 
         if (keepaliveCadence.HasValue && keepaliveCadence.Value > TimeSpan.Zero)
         {
@@ -94,16 +80,11 @@ public sealed class MariaDbDistributedLockHandle : IDistributedLockHandle
         {
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (Interlocked.CompareExchange(ref _isDisposed, 0, 0) != 0)
-                {
-                    break;
-                }
-
                 if (_connection.State != ConnectionState.Open)
                 {
                     _logger.LogWarning("MariaDB lock connection is no longer open for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
                     SafeCancelHandleLost();
-                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                     break;
                 }
 
@@ -122,7 +103,7 @@ public sealed class MariaDbDistributedLockHandle : IDistributedLockHandle
                 {
                     _logger.LogWarning(ex, "MariaDB lock keepalive failed for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
                     SafeCancelHandleLost();
-                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                     break;
                 }
             }
@@ -150,29 +131,14 @@ public sealed class MariaDbDistributedLockHandle : IDistributedLockHandle
         }
     }
 
-    private void ExecuteKeepalive(object? state)
-    {
-        if (Interlocked.CompareExchange(ref _isDisposed, 0, 0) != 0)
-        {
-            return;
-        }
-
-        try
-        {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "SELECT 1;";
-            cmd.CommandTimeout = _commandTimeoutSeconds;
-            cmd.ExecuteScalar();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "MariaDB lock keepalive failed for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
-            SafeCancelHandleLost();
-            DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
-        }
-    }
-
-    /// <inheritdoc />
+    /// <summary>
+    /// Asynchronously stops the keepalive monitor, releases the MariaDB session lock (<c>RELEASE_LOCK</c>), and disposes the dedicated database connection.
+    /// </summary>
+    /// <remarks>
+    /// Calling this method multiple times is safe and idempotent; subsequent calls complete immediately.
+    /// If lock release fails, the connection pool is cleared before disposing the connection.
+    /// </remarks>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) lock release operation.</returns>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
@@ -199,8 +165,8 @@ public sealed class MariaDbDistributedLockHandle : IDistributedLockHandle
         finally
         {
             _disposalCts.Dispose();
-            _handleLostCts.Dispose();
 
+            var evictPool = false;
             try
             {
                 if (_connection.State == ConnectionState.Open)
@@ -214,16 +180,39 @@ public sealed class MariaDbDistributedLockHandle : IDistributedLockHandle
                     p.Value = _lockResource;
                     command.Parameters.Add(p);
 
-                    await command.ExecuteNonQueryAsync().ConfigureAwait(false);
-                    _logger.LogInformation("Released MariaDB lock for resource '{ResourceId}'.", _resourceId);
+                    var scalar = await command.ExecuteScalarAsync().ConfigureAwait(false);
+                    if (scalar is not null && !Convert.IsDBNull(scalar) && Convert.ToInt32(scalar, CultureInfo.InvariantCulture) != 1)
+                    {
+                        _logger.LogWarning(
+                            "MariaDB RELEASE_LOCK returned {ReleaseResult} for resource '{ResourceId}'; session no longer owned the lock.",
+                            scalar, _resourceId);
+                    }
+                    else if (scalar is DBNull)
+                    {
+                        _logger.LogWarning(
+                            "MariaDB RELEASE_LOCK returned NULL for resource '{ResourceId}'; lock did not exist.",
+                            _resourceId);
+                    }
+                    else if (_logger.IsEnabled(LogLevel.Debug))
+                    {
+                        _logger.LogDebug("Released MariaDB lock for resource '{ResourceId}'.", _resourceId);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Error releasing MariaDB lock for resource '{ResourceId}'. The connection will be closed.", _resourceId);
+                evictPool = true;
+                _logger.LogWarning(ex, "Error releasing MariaDB lock for resource '{ResourceId}'. Evicting pooled connection.", _resourceId);
             }
             finally
             {
+                DistributedLockMetrics.RecordHoldDuration(_resourceId, DistributedLockMetrics.LockTypeSession, Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds, ProviderTag);
+
+                if (evictPool && _connection is MySqlConnection mySqlConnection)
+                {
+                    await MySqlConnection.ClearPoolAsync(mySqlConnection).ConfigureAwait(false);
+                }
+
                 await _connection.DisposeAsync().ConfigureAwait(false);
             }
         }

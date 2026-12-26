@@ -9,7 +9,7 @@ namespace EricksonLopez.DistributedLock.Redis.Tests;
 public sealed class RedisLockOptionsTests
 {
     [Fact]
-    public void RedisLockOptions_HasSensibleDefaults()
+    public void RedisLockOptions_DefaultScenario_HasSensibleDefaults()
     {
         var options = new RedisLockOptions();
 
@@ -21,7 +21,7 @@ public sealed class RedisLockOptionsTests
     }
 
     [Fact]
-    public void RedisLockOptions_CanBeCustomized()
+    public void RedisLockOptions_DefaultScenario_CanBeCustomized()
     {
         var options = new RedisLockOptions
         {

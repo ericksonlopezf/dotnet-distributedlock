@@ -21,7 +21,8 @@ public static class RedisDistributedLockExtensions
     /// <param name="multiplexer">The connection multiplexer used to communicate with Redis.</param>
     /// <param name="configure">An optional delegate to configure <see cref="RedisLockOptions"/>.</param>
     /// <returns>The same <see cref="IServiceCollection"/> instance so that multiple calls can be chained.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="multiplexer"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="multiplexer"/> is <see langword="null"/>, or <see cref="RedisLockOptions.KeyPrefix"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Configured <see cref="RedisLockOptions"/> values are invalid.</exception>
     public static IServiceCollection AddRedisDistributedLock(
         this IServiceCollection services,
         IConnectionMultiplexer multiplexer,
@@ -33,6 +34,9 @@ public static class RedisDistributedLockExtensions
         services.AddOptions();
         if (configure is not null)
         {
+            var probe = new RedisLockOptions();
+            configure(probe);
+            probe.Validate();
             services.Configure(configure);
         }
 
@@ -52,16 +56,18 @@ public static class RedisDistributedLockExtensions
     /// <param name="services">The service collection to configure.</param>
     /// <param name="configure">An optional delegate to configure <see cref="RedisLockOptions"/>.</param>
     /// <returns>The same <see cref="IServiceCollection"/> instance so that multiple calls can be chained.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/> or <see cref="RedisLockOptions.KeyPrefix"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Configured <see cref="RedisLockOptions"/> values are invalid.</exception>
     public static IServiceCollection AddRedisDistributedLock(
         this IServiceCollection services,
         Action<RedisLockOptions>? configure = null)
     {
-        ArgumentNullException.ThrowIfNull(services);
-
         services.AddOptions();
         if (configure is not null)
         {
+            var probe = new RedisLockOptions();
+            configure(probe);
+            probe.Validate();
             services.Configure(configure);
         }
 

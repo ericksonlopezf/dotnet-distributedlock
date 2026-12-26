@@ -12,20 +12,32 @@ namespace EricksonLopez.DistributedLock.Sqlite.Tests;
 
 public sealed class FakeDbTransaction : DbTransaction
 {
-    private readonly DbConnection _connection;
+    private DbConnection? _connection;
 
-    public FakeDbTransaction(DbConnection connection, IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
+    public FakeDbTransaction(DbConnection? connection, IsolationLevel isolationLevel = IsolationLevel.ReadCommitted)
     {
         _connection = connection;
         IsolationLevel = isolationLevel;
     }
 
-    protected override DbConnection DbConnection => _connection;
+    protected override DbConnection? DbConnection => _connection;
     public override IsolationLevel IsolationLevel { get; }
     public bool Committed { get; private set; }
     public bool RolledBack { get; private set; }
+    public int RollbackCount { get; private set; }
+    public bool IsCompleted => Committed || RolledBack;
 
-    public override void Commit() => Committed = true;
-    public override void Rollback() => RolledBack = true;
+    public override void Commit()
+    {
+        Committed = true;
+        _connection = null;
+    }
+
+    public override void Rollback()
+    {
+        RolledBack = true;
+        RollbackCount++;
+        _connection = null;
+    }
 }
 

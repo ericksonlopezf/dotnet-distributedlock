@@ -95,7 +95,7 @@ public sealed class SqliteTransactionLockExtensionsTests
     #region DbConnection (Async) Path
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_WithDbConnection_Success_CreatesTableAndInserts()
+    public async Task TryAcquireInTransactionAsync_WithDbConnectionSuccess_CreatesTableAndInserts()
     {
         var conn = new FakeDbConnection();
         var commands = new System.Collections.Generic.List<FakeDbCommand>();
@@ -113,30 +113,31 @@ public sealed class SqliteTransactionLockExtensionsTests
         result.Value.ResourceId.Should().Be("tx-invoice-1");
         result.Value.HandleLostToken.Should().Be(CancellationToken.None);
 
-        commands.Should().HaveCount(2);
+        commands.Should().HaveCount(3);
         commands[0].CommandText.Should().Contain("CREATE TABLE IF NOT EXISTS __distributed_locks");
         commands[1].CommandText.Should().Contain("INSERT INTO __distributed_locks");
         commands[1].Parameters["@ResourceId"]!.ParameterName.Should().Be("@ResourceId");
         commands[1].Parameters["@ResourceId"]!.Value.Should().Be("tx-invoice-1");
         commands[1].Parameters["@OwnerId"]!.ParameterName.Should().Be("@OwnerId");
         commands[1].Parameters["@OwnerId"]!.Value!.ToString()!.Length.Should().Be(32);
+        commands[2].CommandText.Should().Contain("UPDATE __distributed_locks SET fencing_token");
 
         // Dispose handle
         await result.Value.DisposeAsync();
-        commands.Should().HaveCount(3);
-        commands[2].CommandText.Should().Contain("DELETE FROM __distributed_locks");
-        commands[2].Parameters["@ResourceId"]!.ParameterName.Should().Be("@ResourceId");
-        commands[2].Parameters["@ResourceId"]!.Value.Should().Be("tx-invoice-1");
-        commands[2].Parameters["@OwnerId"]!.ParameterName.Should().Be("@OwnerId");
-        commands[2].Parameters["@OwnerId"]!.Value!.ToString()!.Length.Should().Be(32);
+        commands.Should().HaveCount(4);
+        commands[3].CommandText.Should().Contain("DELETE FROM __distributed_locks");
+        commands[3].Parameters["@ResourceId"]!.ParameterName.Should().Be("@ResourceId");
+        commands[3].Parameters["@ResourceId"]!.Value.Should().Be("tx-invoice-1");
+        commands[3].Parameters["@OwnerId"]!.ParameterName.Should().Be("@OwnerId");
+        commands[3].Parameters["@OwnerId"]!.Value!.ToString()!.Length.Should().Be(32);
 
         // Idempotent
         await result.Value.DisposeAsync();
-        commands.Should().HaveCount(3);
+        commands.Should().HaveCount(4);
     }
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_WithDbConnection_ConstraintError_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireInTransactionAsync_WithDbConnectionConstraintError_ReturnsLockAlreadyHeld()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteNonQueryAsyncHandler = (cmd, _) =>
@@ -172,7 +173,7 @@ public sealed class SqliteTransactionLockExtensionsTests
     #region Non-DbConnection (Sync) Path
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_WithNonDbConnection_Success_ExecutesSyncCommands()
+    public async Task TryAcquireInTransactionAsync_WithNonDbConnectionSuccess_ExecutesSyncCommands()
     {
         var syncConn = new FakeSyncConnection();
         var commands = new System.Collections.Generic.List<FakeSyncCommand>();
@@ -189,26 +190,27 @@ public sealed class SqliteTransactionLockExtensionsTests
         result.IsSuccess.Should().BeTrue();
         result.Value.ResourceId.Should().Be("sync-tx-res");
 
-        commands.Should().HaveCount(2);
+        commands.Should().HaveCount(3);
         commands[0].CommandText.Should().Contain("CREATE TABLE IF NOT EXISTS __distributed_locks");
         commands[1].CommandText.Should().Contain("INSERT INTO __distributed_locks");
         ((IDbDataParameter)commands[1].Parameters["@ResourceId"]!).ParameterName.Should().Be("@ResourceId");
         ((IDbDataParameter)commands[1].Parameters["@ResourceId"]!).Value.Should().Be("sync-tx-res");
         ((IDbDataParameter)commands[1].Parameters["@OwnerId"]!).ParameterName.Should().Be("@OwnerId");
         ((IDbDataParameter)commands[1].Parameters["@OwnerId"]!).Value!.ToString()!.Length.Should().Be(32);
+        commands[2].CommandText.Should().Contain("UPDATE __distributed_locks SET fencing_token");
 
         // Dispose sync handle: should execute DELETE synchronously
         await result.Value.DisposeAsync();
-        commands.Should().HaveCount(3);
-        commands[2].CommandText.Should().Contain("DELETE FROM __distributed_locks");
-        ((IDbDataParameter)commands[2].Parameters["@ResourceId"]!).ParameterName.Should().Be("@ResourceId");
-        ((IDbDataParameter)commands[2].Parameters["@ResourceId"]!).Value.Should().Be("sync-tx-res");
-        ((IDbDataParameter)commands[2].Parameters["@OwnerId"]!).ParameterName.Should().Be("@OwnerId");
-        ((IDbDataParameter)commands[2].Parameters["@OwnerId"]!).Value!.ToString()!.Length.Should().Be(32);
+        commands.Should().HaveCount(4);
+        commands[3].CommandText.Should().Contain("DELETE FROM __distributed_locks");
+        ((IDbDataParameter)commands[3].Parameters["@ResourceId"]!).ParameterName.Should().Be("@ResourceId");
+        ((IDbDataParameter)commands[3].Parameters["@ResourceId"]!).Value.Should().Be("sync-tx-res");
+        ((IDbDataParameter)commands[3].Parameters["@OwnerId"]!).ParameterName.Should().Be("@OwnerId");
+        ((IDbDataParameter)commands[3].Parameters["@OwnerId"]!).Value!.ToString()!.Length.Should().Be(32);
     }
 
     [Fact]
-    public async Task TryAcquireInTransactionAsync_WithNonDbConnection_ConstraintError_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireInTransactionAsync_WithNonDbConnectionConstraintError_ReturnsLockAlreadyHeld()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteNonQueryHandler = cmd =>
@@ -232,7 +234,7 @@ public sealed class SqliteTransactionLockExtensionsTests
     #region Transaction Lock Handle Dispose Edge Cases
 
     [Fact]
-    public async Task TransactionLockHandle_DisposeAsync_WhenConnectionClosed_SkipsDelete()
+    public async Task TransactionLockHandle_DisposeAsyncWhenConnectionClosed_SkipsDelete()
     {
         var conn = new FakeDbConnection();
         var commands = new System.Collections.Generic.List<FakeDbCommand>();
@@ -251,11 +253,11 @@ public sealed class SqliteTransactionLockExtensionsTests
         await result.Value.DisposeAsync();
 
         // No DELETE command should have executed
-        commands.Should().HaveCount(2);
+        commands.Should().HaveCount(3);
     }
 
     [Fact]
-    public async Task TransactionLockHandle_DisposeAsync_WhenExceptionThrown_LogsWarningAndDoesNotThrow()
+    public async Task TransactionLockHandle_DisposeAsyncWhenExceptionThrown_LogsWarningAndDoesNotThrow()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteNonQueryAsyncHandler = (cmd, _) =>
@@ -291,7 +293,7 @@ public sealed class SqliteTransactionLockExtensionsTests
     }
 
     [Fact]
-    public async Task AcquireInTransactionAsync_PreCanceled_ThrowsOperationCanceledException()
+    public async Task AcquireInTransactionAsync_PreCanceled_ReturnsCanceledFailureWithoutThrowing()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -299,12 +301,13 @@ public sealed class SqliteTransactionLockExtensionsTests
         var conn = new FakeDbConnection();
         var tx = new FakeDbTransaction(conn);
 
-        var act = () => tx.AcquireInTransactionAsync("acq-tx-cancel", NullLogger.Instance, cts.Token);
-        await act.Should().ThrowAsync<OperationCanceledException>();
+        var result = await tx.AcquireInTransactionAsync("acq-tx-cancel", NullLogger.Instance, cts.Token);
+        result.IsFailure.Should().BeTrue();
+        result.Error.Should().Be(DistributedLockErrors.Canceled);
     }
 
     [Fact]
-    public async Task AcquireInTransactionAsync_RetriesUntilSuccess()
+    public async Task AcquireInTransactionAsync_DefaultScenario_RetriesUntilSuccess()
     {
         var attempts = 0;
         var conn = new FakeDbConnection();

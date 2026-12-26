@@ -11,7 +11,7 @@ Accepted
 
 ---
 
-[← Previous: ADR-006](adr-006-multi-dialect-provider-topology.md) | [Index](README.md)
+[← Previous: ADR-006](adr-006-multi-dialect-provider-topology.md) | [Index](readme.md)
 
 ---
 
@@ -52,7 +52,7 @@ End-to-End Integration, Architecture Enforcement, and Native AOT:
    - Ultra-fast execution times (under 500ms per test suite).
    - No reliance on external daemons, Docker, or live network sockets.
    - Utilize test doubles and fakes (`NSubstitute`) to validate parameter guards, options validation, interface contracts, and cooperative cancellation.
-   - Mandatory execution across all supported runtime targets (`net8.0`, `net9.0`, `net10.0`).
+   - Mandatory execution on `.NET 10.0 LTS` (`net10.0`).
 
 2. **Integration Test Project (`IntegrationTests`)**:
    - Explicitly isolated via xUnit traits `[Trait("Category", "Integration")]`.
@@ -60,7 +60,7 @@ End-to-End Integration, Architecture Enforcement, and Native AOT:
    - Validates real mutual exclusion across concurrent connections, polling timeouts under real contention, and transactional release on rollbacks.
 
 3. **Architectural Test Project (`ArchitectureTests`)**:
-   - Implemented with `NetArchTest.Rules` and `FluentAssertions`.
+   - Implemented with deterministic BCL `System.Reflection` and `AwesomeAssertions` (migrated from `NetArchTest.Rules` in v2.0.0).
    - Validates that `Abstractions` maintains zero dependencies on concrete drivers or adapters.
    - Validates that no dialect adapter references another dialect or foreign driver.
    - Validates that all concrete implementations of `IDistributedLockProvider` and `IDistributedLockHandle` are `sealed` classes to enforce devirtualization and Native AOT optimization.
@@ -89,4 +89,4 @@ End-to-End Integration, Architecture Enforcement, and Native AOT:
 
 ---
 
-[← Previous: ADR-006](adr-006-multi-dialect-provider-topology.md) | [Index](README.md)
+[← Previous: ADR-006](adr-006-multi-dialect-provider-topology.md) | [Index](readme.md)

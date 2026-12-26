@@ -65,7 +65,7 @@ public sealed class SqliteDistributedLockHandleTests
     }
 
     [Fact]
-    public async Task Properties_ReturnExpectedValues()
+    public async Task Properties_DefaultScenario_ReturnExpectedValues()
     {
         var conn = new FakeDbConnection();
         var expectedHash = BitConverter.ToInt64(SHA256.HashData(Encoding.UTF8.GetBytes("sqlite-invoice-99")), 0);
@@ -233,7 +233,7 @@ public sealed class SqliteDistributedLockHandleTests
     }
 
     [Fact]
-    public async Task DisposeAsync_DisposesHandleLostCancellationTokenSource()
+    public async Task DisposeAsync_DoesNotDisposeHandleLostCancellationTokenSource_ToPreventObjectDisposedException()
     {
         var conn = new FakeDbConnection();
         var handle = new SqliteDistributedLockHandle(
@@ -246,6 +246,7 @@ public sealed class SqliteDistributedLockHandleTests
         await handle.DisposeAsync();
 
         var act = () => token.WaitHandle;
-        act.Should().Throw<ObjectDisposedException>();
+        act.Should().NotThrow<ObjectDisposedException>();
+        token.WaitHandle.Should().NotBeNull();
     }
 }

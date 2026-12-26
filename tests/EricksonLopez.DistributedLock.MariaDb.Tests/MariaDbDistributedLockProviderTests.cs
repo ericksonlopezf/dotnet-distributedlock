@@ -20,14 +20,14 @@ public sealed class MariaDbDistributedLockProviderTests
     private readonly NullLogger<MariaDbDistributedLockProvider> _logger = NullLogger<MariaDbDistributedLockProvider>.Instance;
 
     [Fact]
-    public void Constructor_WithConnection_NullConnection_ThrowsArgumentNullException()
+    public void Constructor_WithConnectionNullConnection_ThrowsArgumentNullException()
     {
         var act = () => new MariaDbDistributedLockProvider((IDbConnection)null!, _logger);
         act.Should().Throw<ArgumentNullException>().WithParameterName("connection");
     }
 
     [Fact]
-    public void Constructor_WithConnection_NullLogger_ThrowsArgumentNullException()
+    public void Constructor_WithConnectionNullLogger_ThrowsArgumentNullException()
     {
         var conn = new FakeDbConnection();
         var act = () => new MariaDbDistributedLockProvider(conn, null!);
@@ -35,14 +35,14 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public void Constructor_WithFactory_NullFactory_ThrowsArgumentNullException()
+    public void Constructor_WithFactoryNullFactory_ThrowsArgumentNullException()
     {
         var act = () => new MariaDbDistributedLockProvider((Func<DbConnection>)null!, _logger);
         act.Should().Throw<ArgumentNullException>().WithParameterName("connectionFactory");
     }
 
     [Fact]
-    public void Constructor_WithFactory_NullLogger_ThrowsArgumentNullException()
+    public void Constructor_WithFactoryNullLogger_ThrowsArgumentNullException()
     {
         var act = () => new MariaDbDistributedLockProvider(() => new FakeDbConnection(), null!);
         act.Should().Throw<ArgumentNullException>().WithParameterName("logger");
@@ -59,7 +59,7 @@ public sealed class MariaDbDistributedLockProviderTests
     #region Session Lock (Connection Factory)
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_Success_OpensClosedConnectionAndReturnsHandle()
+    public async Task TryAcquireHandleAsync_SessionModeSuccess_OpensClosedConnectionAndReturnsHandle()
     {
         FakeDbConnection? createdConn = null;
         FakeDbCommand? executedCmd = null;
@@ -102,7 +102,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_WhenConnectionAlreadyOpen_DoesNotCallOpenAsync()
+    public async Task TryAcquireHandleAsync_SessionModeWhenConnectionAlreadyOpen_DoesNotCallOpenAsync()
     {
         FakeDbConnection? createdConn = null;
 
@@ -125,7 +125,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_LockAlreadyHeld_ReturnsFailureAndDisposesConnection()
+    public async Task TryAcquireHandleAsync_SessionModeLockAlreadyHeld_ReturnsFailureAndDisposesConnection()
     {
         FakeDbConnection? createdConn = null;
 
@@ -146,7 +146,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_WhenResultNullOrDBNull_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireHandleAsync_SessionModeWhenResultNullOrDBNull_ReturnsLockAlreadyHeld()
     {
         FakeDbConnection? createdConn = null;
 
@@ -159,15 +159,14 @@ public sealed class MariaDbDistributedLockProviderTests
             },
             _logger);
 
-        var result = await provider.TryAcquireHandleAsync("res-null-result");
+        var act = () => provider.TryAcquireHandleAsync("res-null-result");
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        await act.Should().ThrowAsync<InvalidOperationException>();
         createdConn!.DisposeAsyncCallCount.Should().Be(1);
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_PreCanceledToken_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_SessionModePreCanceledToken_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -189,7 +188,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_OperationCanceledException_ReturnsCanceledAndDisposes()
+    public async Task TryAcquireHandleAsync_SessionModeOperationCanceledException_ReturnsCanceledAndDisposes()
     {
         using var cts = new CancellationTokenSource();
         FakeDbConnection? createdConn = null;
@@ -215,7 +214,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_SessionMode_UnexpectedException_RethrowsAndDisposes()
+    public async Task TryAcquireHandleAsync_SessionModeUnexpectedException_RethrowsAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -235,7 +234,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_Success_PassesCeilingSeconds()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeSuccess_PassesCeilingSeconds()
     {
         FakeDbCommand? executedCmd = null;
 
@@ -263,7 +262,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithZeroTimeout_SessionMode_Success()
+    public async Task TryAcquireHandleAsync_WithZeroTimeoutSessionMode_Success()
     {
         FakeDbCommand? executedCmd = null;
 
@@ -290,7 +289,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_WhenAlreadyOpen_DoesNotCallOpenAsync()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeWhenAlreadyOpen_DoesNotCallOpenAsync()
     {
         FakeDbConnection? createdConn = null;
 
@@ -313,7 +312,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_Failure_ReturnsTimeoutAndDisposes()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeFailure_ReturnsTimeoutAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -334,7 +333,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_NegativeTimeout_ThrowsArgumentOutOfRangeException()
+    public async Task TryAcquireHandleAsync_WithTimeoutNegativeTimeout_ThrowsArgumentOutOfRangeException()
     {
         var provider = new MariaDbDistributedLockProvider(() => new FakeDbConnection(), _logger);
 
@@ -345,7 +344,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_PreCanceledToken_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_WithTimeoutPreCanceledToken_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -367,7 +366,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_OperationCanceledException_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         FakeDbConnection? createdConn = null;
@@ -393,7 +392,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_SessionMode_UnexpectedException_RethrowsAndDisposes()
+    public async Task TryAcquireHandleAsync_WithTimeoutSessionModeUnexpectedException_RethrowsAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -413,7 +412,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_Success_PassesMaxIntTimeout()
+    public async Task AcquireHandleAsync_SessionModeSuccess_PassesMaxAcquisitionTimeoutSeconds()
     {
         FakeDbCommand? executedCmd = null;
         FakeDbConnection? createdConn = null;
@@ -436,7 +435,7 @@ public sealed class MariaDbDistributedLockProviderTests
 
         result.IsSuccess.Should().BeTrue();
         executedCmd.Should().NotBeNull();
-        executedCmd!.Parameters["@Timeout"].Value.Should().Be(int.MaxValue);
+        executedCmd!.Parameters["@Timeout"].Value.Should().Be(300);
 
         await result.Value.DisposeAsync();
 
@@ -446,7 +445,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_WhenAlreadyOpen_DoesNotCallOpenAsync()
+    public async Task AcquireHandleAsync_SessionModeWhenAlreadyOpen_DoesNotCallOpenAsync()
     {
         FakeDbConnection? createdConn = null;
 
@@ -469,13 +468,19 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_Failure_ReturnsLockAlreadyHeldAndDisposes()
+    public async Task AcquireHandleAsync_SessionModeFailure_ReturnsTimeoutAndDisposes()
     {
         FakeDbConnection? createdConn = null;
+        var attempts = 0;
 
         var provider = new MariaDbDistributedLockProvider(
             () =>
             {
+                if (Interlocked.Increment(ref attempts) > 10)
+                {
+                    throw new InvalidOperationException("Infinite retry loop detected.");
+                }
+
                 createdConn = new FakeDbConnection();
                 createdConn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(0);
                 return createdConn;
@@ -485,12 +490,12 @@ public sealed class MariaDbDistributedLockProviderTests
         var result = await provider.AcquireHandleAsync("res-acquire-fail");
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
         createdConn!.DisposeAsyncCallCount.Should().Be(1);
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_PreCanceledToken_ReturnsCanceled()
+    public async Task AcquireHandleAsync_SessionModePreCanceledToken_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -511,7 +516,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_OperationCanceledException_ReturnsCanceled()
+    public async Task AcquireHandleAsync_SessionModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         FakeDbConnection? createdConn = null;
@@ -537,7 +542,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_SessionMode_UnexpectedException_RethrowsAndDisposes()
+    public async Task AcquireHandleAsync_SessionModeUnexpectedException_RethrowsAndDisposes()
     {
         FakeDbConnection? createdConn = null;
 
@@ -561,7 +566,7 @@ public sealed class MariaDbDistributedLockProviderTests
     #region Ambient Connection Locks
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_DbConnection_Success()
+    public async Task TryAcquireHandleAsync_AmbientModeDbConnection_Success()
     {
         var conn = new FakeDbConnection();
         FakeDbCommand? executedCmd = null;
@@ -579,14 +584,14 @@ public sealed class MariaDbDistributedLockProviderTests
         result.Value.ResourceId.Should().Be("amb-order");
         result.Value.LockId.Should().NotBe(0);
         result.Value.HandleLostToken.Should().Be(CancellationToken.None);
-        await result.Value.DisposeAsync();
 
         executedCmd.Should().NotBeNull();
         executedCmd!.Parameters["@Timeout"].Value.Should().Be(0);
+        await result.Value.DisposeAsync();
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_DbConnection_Failure_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireHandleAsync_AmbientModeDbConnectionFailure_ReturnsLockAlreadyHeld()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(0);
@@ -599,7 +604,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_NonDbConnection_Success()
+    public async Task TryAcquireHandleAsync_AmbientModeNonDbConnection_Success()
     {
         var syncConn = new FakeSyncConnection();
         FakeSyncCommand? executedCmd = null;
@@ -623,7 +628,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_NonDbConnection_Failure_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireHandleAsync_AmbientModeNonDbConnectionFailure_ReturnsLockAlreadyHeld()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => 0;
@@ -636,20 +641,19 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_NonDbConnection_NullOrDBNull_ReturnsLockAlreadyHeld()
+    public async Task TryAcquireHandleAsync_AmbientModeNonDbConnectionNullOrDBNull_ThrowsInvalidOperationException()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => DBNull.Value;
 
         var provider = new MariaDbDistributedLockProvider(syncConn, _logger);
-        var result = await provider.TryAcquireHandleAsync("sync-amb-dbnull");
+        var act = () => provider.TryAcquireHandleAsync("sync-amb-dbnull");
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_PreCanceled_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_AmbientModePreCanceled_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -663,7 +667,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_AmbientMode_OperationCanceledException_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_AmbientModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var conn = new FakeDbConnection();
@@ -681,7 +685,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_AmbientMode_DbConnection_Success()
+    public async Task TryAcquireHandleAsync_WithTimeoutAmbientModeDbConnection_Success()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(1);
@@ -693,7 +697,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_AmbientMode_DbConnection_Failure_ReturnsTimeout()
+    public async Task TryAcquireHandleAsync_WithTimeoutAmbientModeDbConnectionFailure_ReturnsTimeout()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(0);
@@ -706,7 +710,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_AmbientMode_NonDbConnection_Success()
+    public async Task TryAcquireHandleAsync_WithTimeoutAmbientModeNonDbConnection_Success()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => 1;
@@ -718,7 +722,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_AmbientMode_NonDbConnection_Failure_ReturnsTimeout()
+    public async Task TryAcquireHandleAsync_WithTimeoutAmbientModeNonDbConnectionFailure_ReturnsTimeout()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => 0;
@@ -731,7 +735,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireHandleAsync_WithTimeout_AmbientMode_OperationCanceledException_ReturnsCanceled()
+    public async Task TryAcquireHandleAsync_WithTimeoutAmbientModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var conn = new FakeDbConnection();
@@ -749,7 +753,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_AmbientMode_DbConnection_Success()
+    public async Task AcquireHandleAsync_AmbientModeDbConnection_Success()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(1);
@@ -761,7 +765,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_AmbientMode_DbConnection_Failure_ReturnsLockAlreadyHeld()
+    public async Task AcquireHandleAsync_AmbientModeDbConnectionFailure_ReturnsLockAlreadyHeld()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(0);
@@ -770,11 +774,11 @@ public sealed class MariaDbDistributedLockProviderTests
         var result = await provider.AcquireHandleAsync("amb-acq-fail");
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_AmbientMode_NonDbConnection_Success()
+    public async Task AcquireHandleAsync_AmbientModeNonDbConnection_Success()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => 1;
@@ -786,7 +790,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_AmbientMode_NonDbConnection_Failure_ReturnsLockAlreadyHeld()
+    public async Task AcquireHandleAsync_AmbientModeNonDbConnectionFailure_ReturnsLockAlreadyHeld()
     {
         var syncConn = new FakeSyncConnection();
         syncConn.ExecuteScalarHandler = _ => 0;
@@ -795,11 +799,11 @@ public sealed class MariaDbDistributedLockProviderTests
         var result = await provider.AcquireHandleAsync("sync-acq-fail");
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     [Fact]
-    public async Task AcquireHandleAsync_AmbientMode_OperationCanceledException_ReturnsCanceled()
+    public async Task AcquireHandleAsync_AmbientModeOperationCanceledException_ReturnsCanceled()
     {
         using var cts = new CancellationTokenSource();
         var conn = new FakeDbConnection();
@@ -858,7 +862,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_Success_ReturnsAsyncDisposable()
+    public async Task TryAcquireAsync_WithTimeoutSuccess_ReturnsAsyncDisposable()
     {
         var provider = new MariaDbDistributedLockProvider(
             () =>
@@ -876,7 +880,7 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WithTimeout_Failure_ReturnsFailureResult()
+    public async Task TryAcquireAsync_WithTimeoutFailure_ReturnsFailureResult()
     {
         var provider = new MariaDbDistributedLockProvider(
             () =>
@@ -914,9 +918,15 @@ public sealed class MariaDbDistributedLockProviderTests
     [Fact]
     public async Task AcquireAsync_Failure_ReturnsFailureResult()
     {
+        var attempts = 0;
         var provider = new MariaDbDistributedLockProvider(
             () =>
             {
+                if (Interlocked.Increment(ref attempts) > 10)
+                {
+                    throw new InvalidOperationException("Infinite retry loop detected.");
+                }
+
                 var conn = new FakeDbConnection();
                 conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(0);
                 return conn;
@@ -926,7 +936,7 @@ public sealed class MariaDbDistributedLockProviderTests
         var result = await provider.AcquireAsync("res-disp-acq-fail");
 
         result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(DistributedLockErrors.LockAlreadyHeld.Code);
+        result.Error.Code.Should().Be(DistributedLockErrors.Timeout.Code);
     }
 
     #endregion
@@ -1022,7 +1032,7 @@ public sealed class MariaDbDistributedLockProviderTests
     [InlineData("")]
     [InlineData("   ")]
     [InlineData(null)]
-    public async Task TryAcquireHandleAsync_WithTimeout_InvalidResourceId_ThrowsArgumentException(string? resourceId)
+    public async Task TryAcquireHandleAsync_WithTimeoutInvalidResourceId_ThrowsArgumentException(string? resourceId)
     {
         var provider = new MariaDbDistributedLockProvider(() => new FakeDbConnection(), _logger);
         var act = () => provider.TryAcquireHandleAsync(resourceId!, TimeSpan.FromSeconds(5));
@@ -1041,17 +1051,135 @@ public sealed class MariaDbDistributedLockProviderTests
     }
 
     [Fact]
-    public async Task TryAcquireAsync_WhenScalarResultIsDBNull_ReturnsFailureGracefully()
+    public async Task TryAcquireAsync_WhenScalarResultIsDBNull_ThrowsInvalidOperationException()
     {
         var conn = new FakeDbConnection();
         conn.ExecuteScalarAsyncHandler = (_, _) => Task.FromResult<object?>(DBNull.Value);
 
         var provider = new MariaDbDistributedLockProvider(() => conn, _logger);
-        var result = await provider.TryAcquireAsync("res-dbnull");
+        var act = () => provider.TryAcquireAsync("res-dbnull");
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Should().Be(DistributedLockErrors.LockAlreadyHeld);
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task NormalizeResourceKey_LongKeyAndMatchingHex_DoNotProduceKeyCollision()
+    {
+        string longKey = "tenant-mariadb:billing:generate-annual-report-batch-2026-09-04-priority-alpha";
+        FakeDbCommand? longKeyCmd = null;
+
+        var conn1 = new FakeDbConnection();
+        conn1.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            longKeyCmd = cmd;
+            return Task.FromResult<object?>(1);
+        };
+
+        var provider1 = new MariaDbDistributedLockProvider(() => conn1, _logger);
+        var res1 = await provider1.TryAcquireHandleAsync(longKey);
+        res1.IsSuccess.Should().BeTrue();
+
+        string normalizedLongKey = (string)longKeyCmd!.Parameters["@Resource"].Value!;
+        normalizedLongKey.Length.Should().BeLessThanOrEqualTo(64);
+
+        FakeDbCommand? matchingKeyCmd = null;
+        var conn2 = new FakeDbConnection();
+        conn2.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            matchingKeyCmd = cmd;
+            return Task.FromResult<object?>(1);
+        };
+
+        var provider2 = new MariaDbDistributedLockProvider(() => conn2, _logger);
+        var res2 = await provider2.TryAcquireHandleAsync(normalizedLongKey);
+        res2.IsSuccess.Should().BeTrue();
+
+        string normalizedMatchingKey = (string)matchingKeyCmd!.Parameters["@Resource"].Value!;
+
+        // DL-002: Key normalization is symmetric (length <= 64 raw)
+        normalizedLongKey.Should().Be(normalizedMatchingKey);
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithDatabaseScope_PrependsPrefix()
+    {
+        FakeDbCommand? executedCmd = null;
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            executedCmd = cmd;
+            return Task.FromResult<object?>(1);
+        };
+
+        var options = new MariaDbLockOptions { DatabaseScope = "tenant_1" };
+        var provider = new MariaDbDistributedLockProvider(() => conn, _logger, options);
+        var result = await provider.TryAcquireHandleAsync("order-key");
+
+        result.IsSuccess.Should().BeTrue();
+        executedCmd!.Parameters["@Resource"].Value.Should().Be("tenant_1:order-key");
+        await result.Value.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithInfiniteTimeSpan_CallsAcquireHandleAsync()
+    {
+        FakeDbCommand? executedCmd = null;
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            executedCmd = cmd;
+            return Task.FromResult<object?>(1);
+        };
+
+        var provider = new MariaDbDistributedLockProvider(() => conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-infinite", Timeout.InfiniteTimeSpan);
+
+        result.IsSuccess.Should().BeTrue();
+        executedCmd!.Parameters["@Timeout"].Value.Should().Be(300);
+        await result.Value.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_LargeTimeout_ClampsToMaxSafeSeconds()
+    {
+        FakeDbCommand? executedCmd = null;
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            executedCmd = cmd;
+            return Task.FromResult<object?>(1);
+        };
+
+        var provider = new MariaDbDistributedLockProvider(() => conn, _logger);
+        var result = await provider.TryAcquireHandleAsync("res-large-timeout", TimeSpan.FromDays(40000));
+
+        result.IsSuccess.Should().BeTrue();
+        ((int)executedCmd!.Parameters["@Timeout"].Value!).Should().Be(int.MaxValue);
+        await result.Value.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TryAcquireHandleAsync_WithTimeSpanMaxValueDoesNotThrowOverflowException_AndSetsCommandTimeoutZero()
+    {
+        FakeDbCommand? executedCmd = null;
+        var conn = new FakeDbConnection();
+        conn.ExecuteScalarAsyncHandler = (cmd, _) =>
+        {
+            executedCmd = cmd;
+            return Task.FromResult<object?>(1);
+        };
+
+        var provider = new MariaDbDistributedLockProvider(() => conn, _logger);
+        var act = () => provider.TryAcquireHandleAsync("res-max-timeout", TimeSpan.MaxValue);
+
+        await act.Should().NotThrowAsync();
+        var result = await act();
+        result.IsSuccess.Should().BeTrue();
+        ((int)executedCmd!.Parameters["@Timeout"].Value!).Should().Be(int.MaxValue);
+        executedCmd.CommandTimeout.Should().Be(0);
+        await result.Value.DisposeAsync();
     }
 
     #endregion
 }
+

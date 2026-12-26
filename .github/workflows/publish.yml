@@ -31,6 +31,9 @@ env:
   DOTNET_NOLOGO: true
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
 
+permissions:
+  contents: read
+
 jobs:
   # ─── Job 1: Verify Stryker Mutation Quality Gate on main ────────────────────
   mutation-gate-check:
@@ -76,6 +79,7 @@ jobs:
   # ─── Job 3: Publish to NuGet (Strict Quality Gate Required) ────────────────
   publish:
     name: Pack & Publish
+    environment: nuget-release
     needs: [mutation-gate-check, stryker-gate]
     if: |
       always() &&
@@ -106,43 +110,53 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [ -n "$INPUT_VERSION" ]; then
-            echo "VERSION=$INPUT_VERSION" >> $GITHUB_OUTPUT
-            echo "Resolved version from workflow_dispatch input: $INPUT_VERSION"
+            VERSION="$INPUT_VERSION"
+            echo "Resolved version from workflow_dispatch input: $VERSION"
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
-            echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
             echo "Resolved version from git tag: $VERSION"
           else
             VERSION=$(grep -oP '(?<=<VersionPrefix>)[^<]+' Directory.Build.props || echo "1.0.0")
-            echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
             echo "Resolved version from Directory.Build.props: $VERSION"
           fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid Semantic Version '$VERSION'."
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: |
+            10.0.x
 
-      # ─── Strong Name key ──────────────────────────────────────────────────────
-      - name: Restore Strong Name key
-        env:
-          SNK_KEY: ${{ secrets.SNK_KEY }}
+      # ─── Strong Name key verification (Standard 2A) ───────────────────────────
+      - name: Verify committed Strong Name full keypair
+        shell: pwsh
         run: |
-          if [ -n "$SNK_KEY" ]; then
-            echo "$SNK_KEY" | tr -d '\n\r ' | base64 --decode > EricksonLopez.snk
-            echo "Strong Name key restored from secret."
-          else
-            echo "SNK_KEY secret not set — building without strong name signing."
-          fi
+          $bytes = [System.IO.File]::ReadAllBytes("EricksonLopez.snk")
+          if ($bytes.Length -lt 596 -or $bytes[0] -ne 0x07 -or $bytes[1] -ne 0x02) {
+            throw "EricksonLopez.snk is not a valid full PRIVATEKEYBLOB keypair (size=$($bytes.Length))."
+          }
+          Write-Host "Verified full Strong-Name keypair (size=$($bytes.Length) bytes)."
+
+      - name: Run Repository Compliance Gate
+        shell: pwsh
+        run: ./scripts/verify-compliance.ps1 -RepoPath .
 
       - name: Restore
         run: dotnet restore EricksonLopez.DistributedLock.slnx
 
       - name: Build (Release)
-        run: dotnet build EricksonLopez.DistributedLock.slnx --no-restore --configuration Release
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: dotnet build EricksonLopez.DistributedLock.slnx --no-restore --configuration Release -p:VersionPrefix="$VERSION" -p:TreatWarningsAsErrors=true
 
       # ─── Full test suite before publish ──────────────────────────────────────
       - name: Run tests before publish
+        env:
+          ELDL_REQUIRE_DOCKER: "1"
         run: |
           dotnet test EricksonLopez.DistributedLock.slnx \
             --no-build \
@@ -152,6 +166,11 @@ jobs:
             --results-directory ./test-results \
             --collect:"XPlat Code Coverage" \
             -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+          dotnet test tests/EricksonLopez.DistributedLock.IntegrationTests/EricksonLopez.DistributedLock.IntegrationTests.csproj \
+            --no-build \
+            --configuration Release \
+            --logger "trx;LogFileName=integration-results.trx" \
+            --results-directory ./test-results
 
       - name: Upload coverage to Codecov (publish gate)
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
@@ -165,17 +184,18 @@ jobs:
 
       # ─── Pack all packages ────────────────────────────────────────────────────
       - name: Pack All Packages
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          VERSION="${{ steps.version.outputs.VERSION }}"
-          PACK_ARGS="--no-build --configuration Release --output ./nupkgs -p:VersionPrefix=$VERSION -p:TreatWarningsAsErrors=true"
-          dotnet pack src/EricksonLopez.DistributedLock.Abstractions/EricksonLopez.DistributedLock.Abstractions.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.DistributedLock.PostgreSql/EricksonLopez.DistributedLock.PostgreSql.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.DistributedLock.SqlServer/EricksonLopez.DistributedLock.SqlServer.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.DistributedLock.MySql/EricksonLopez.DistributedLock.MySql.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.DistributedLock.MariaDb/EricksonLopez.DistributedLock.MariaDb.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.DistributedLock.Oracle/EricksonLopez.DistributedLock.Oracle.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.DistributedLock.Sqlite/EricksonLopez.DistributedLock.Sqlite.csproj $PACK_ARGS
-          dotnet pack src/EricksonLopez.DistributedLock.Redis/EricksonLopez.DistributedLock.Redis.csproj $PACK_ARGS
+          PACK_ARGS=(--no-build --configuration Release --output ./nupkgs "-p:VersionPrefix=$VERSION" -p:TreatWarningsAsErrors=true)
+          dotnet pack src/EricksonLopez.DistributedLock.Abstractions/EricksonLopez.DistributedLock.Abstractions.csproj "${PACK_ARGS[@]}"
+          dotnet pack src/EricksonLopez.DistributedLock.PostgreSql/EricksonLopez.DistributedLock.PostgreSql.csproj "${PACK_ARGS[@]}"
+          dotnet pack src/EricksonLopez.DistributedLock.SqlServer/EricksonLopez.DistributedLock.SqlServer.csproj "${PACK_ARGS[@]}"
+          dotnet pack src/EricksonLopez.DistributedLock.MySql/EricksonLopez.DistributedLock.MySql.csproj "${PACK_ARGS[@]}"
+          dotnet pack src/EricksonLopez.DistributedLock.MariaDb/EricksonLopez.DistributedLock.MariaDb.csproj "${PACK_ARGS[@]}"
+          dotnet pack src/EricksonLopez.DistributedLock.Oracle/EricksonLopez.DistributedLock.Oracle.csproj "${PACK_ARGS[@]}"
+          dotnet pack src/EricksonLopez.DistributedLock.Sqlite/EricksonLopez.DistributedLock.Sqlite.csproj "${PACK_ARGS[@]}"
+          dotnet pack src/EricksonLopez.DistributedLock.Redis/EricksonLopez.DistributedLock.Redis.csproj "${PACK_ARGS[@]}"
           echo "Packed packages:"
           ls -la ./nupkgs/
 
@@ -193,9 +213,11 @@ jobs:
           user: ericksonlopezf
 
       - name: Push to NuGet.org
+        env:
+          NUGET_OIDC_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: >
           dotnet nuget push ./nupkgs/*.nupkg
-          --api-key ${{ steps.login.outputs.NUGET_API_KEY }}
+          --api-key "$NUGET_OIDC_KEY"
           --source https://api.nuget.org/v3/index.json
           --skip-duplicate
 
@@ -224,6 +246,8 @@ jobs:
             ---
 
             For detailed changes, see [CHANGELOG.md](https://github.com/ericksonlopezf/dotnet-distributedlock/blob/${{ github.ref_name }}/CHANGELOG.md).
-          files: ./nupkgs/*.nupkg
+          files: |
+            ./nupkgs/*.nupkg
+            ./nupkgs/*.snupkg
           draft: false
           prerelease: ${{ contains(steps.version.outputs.VERSION, '-') }}

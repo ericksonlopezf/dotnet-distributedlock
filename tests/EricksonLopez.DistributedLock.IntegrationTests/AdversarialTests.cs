@@ -58,7 +58,7 @@ public sealed class AdversarialTests : IDisposable
     }
 
     [Fact]
-    public async Task Adversarial_Acquire_Then_Acquire_SameResource_ReturnsConflict()
+    public async Task AdversarialAcquire_ThenAcquireSameResource_ReturnsConflict()
     {
         var provider1 = CreateProvider();
         var provider2 = CreateProvider();
@@ -79,7 +79,7 @@ public sealed class AdversarialTests : IDisposable
     }
 
     [Fact]
-    public async Task Adversarial_Double_Release_Is_Idempotent_And_Safe()
+    public async Task AdversarialDouble_ReleaseIsIdempotentAnd_Safe()
     {
         var provider = CreateProvider();
         const string resource = "adv:double-release";
@@ -89,8 +89,20 @@ public sealed class AdversarialTests : IDisposable
 
         var handle = lockResult.Value;
 
-        // Concurrent multi-release
-        var releaseTasks = Enumerable.Range(0, 10).Select(_ => handle.DisposeAsync().AsTask()).ToArray();
+        // Concurrent multi-release with deterministic barrier synchronization
+        const int releaserCount = 10;
+        var barrier = new AsyncBarrier(releaserCount);
+        var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var releaseTasks = Enumerable.Range(0, releaserCount).Select(_ => Task.Run(async () =>
+        {
+            await barrier.SignalAndWaitAsync().ConfigureAwait(false);
+            await startGate.Task.ConfigureAwait(false);
+            await handle.DisposeAsync();
+        })).ToArray();
+
+        await barrier.Task.ConfigureAwait(false);
+        startGate.TrySetResult();
         Func<Task> act = async () => await Task.WhenAll(releaseTasks);
 
         await act.Should().NotThrowAsync("Multiple concurrent releases must be idempotent");
@@ -102,61 +114,91 @@ public sealed class AdversarialTests : IDisposable
     }
 
     [Fact]
-    public async Task Adversarial_Concurrent_Release_And_Acquire_Preserves_Mutual_Exclusion()
+    public async Task AdversarialConcurrent_ReleaseAndAcquirePreservesMutual_Exclusion()
     {
         var provider = CreateProvider();
         const string resource = "adv:release-acquire-race";
+        var detector = new MutualExclusionDetector();
 
         for (int iteration = 0; iteration < 20; iteration++)
         {
             var lock1 = await provider.TryAcquireAsync(resource);
             lock1.IsSuccess.Should().BeTrue();
 
+            var barrier = new AsyncBarrier(2);
             var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var releaseTask = Task.Run(async () =>
             {
-                await startGate.Task;
-                await Task.Delay(1);
+                await barrier.SignalAndWaitAsync().ConfigureAwait(false);
+                await startGate.Task.ConfigureAwait(false);
                 await lock1.Value.DisposeAsync();
             });
 
             var acquireTask = Task.Run(async () =>
             {
-                await startGate.Task;
+                await barrier.SignalAndWaitAsync().ConfigureAwait(false);
+                await startGate.Task.ConfigureAwait(false);
                 return await provider.TryAcquireAsync(resource, TimeSpan.FromMilliseconds(500));
             });
 
-            startGate.SetResult();
+            await barrier.Task.ConfigureAwait(false);
+            startGate.TrySetResult();
             await releaseTask;
             var acquireResult = await acquireTask;
 
             acquireResult.IsSuccess.Should().BeTrue("Contender must acquire once released without race corruption");
+            await detector.ExecuteCriticalSectionAsync(async () =>
+            {
+                await Task.Yield();
+            });
             await acquireResult.Value.DisposeAsync();
         }
+
+        detector.AssertMutualExclusion();
     }
 
     [Fact]
-    public async Task Adversarial_Cancel_During_Acquiring_Does_Not_Leave_Orphaned_Lock()
+    public async Task AdversarialCancel_DuringAcquiringDoesNotLeaveOrphaned_Lock()
     {
         var provider = CreateProvider();
-        const string resource = "adv:cancel-acquiring";
+        const string resource = "adv:cancel-in-flight-acquiring";
 
+        // Step 1: Hold the lock with first owner so second contender must wait/poll in-flight
+        var holder = await provider.TryAcquireAsync(resource);
+        holder.IsSuccess.Should().BeTrue("Initial lock acquisition must succeed");
+
+        // Step 2: Second contender attempts acquisition with active in-flight cancellation
         using var cts = new CancellationTokenSource();
-        cts.Cancel(); // Cancelled immediately
+        var acquireStartedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var result = await provider.TryAcquireAsync(resource, cancellationToken: cts.Token);
-        result.IsFailure.Should().BeTrue();
+        var acquireTask = Task.Run(async () =>
+        {
+            acquireStartedSignal.TrySetResult();
+            return await provider.TryAcquireAsync(resource, TimeSpan.FromSeconds(5), cts.Token);
+        });
+
+        // Wait until acquire has actually started running
+        await acquireStartedSignal.Task.ConfigureAwait(false);
+        // Give window to ensure contender entered active polling loop, then trigger in-flight cancellation
+        await Task.Delay(50);
+        cts.Cancel();
+
+        var result = await acquireTask;
+        result.IsFailure.Should().BeTrue("In-flight acquisition must abort when canceled");
         result.Error.Code.Should().Be(DistributedLockErrors.Canceled.Code);
 
-        // Lock must remain free
+        // Step 3: First owner releases lock cleanly
+        await holder.Value.DisposeAsync();
+
+        // Step 4: Subsequent acquisition must succeed immediately - no zombie or orphaned lock
         var subsequentAcquisition = await provider.TryAcquireAsync(resource);
-        subsequentAcquisition.IsSuccess.Should().BeTrue("No orphaned lock should exist after canceled acquisition");
+        subsequentAcquisition.IsSuccess.Should().BeTrue("No orphaned or zombie lock should exist after in-flight canceled acquisition");
         await subsequentAcquisition.Value.DisposeAsync();
     }
 
     [Fact]
-    public async Task Adversarial_Cancel_During_Polling_Aborts_Promptly()
+    public async Task AdversarialCancel_DuringPollingAborts_Promptly()
     {
         var provider = CreateProvider();
         const string resource = "adv:cancel-polling";
@@ -178,7 +220,7 @@ public sealed class AdversarialTests : IDisposable
     }
 
     [Fact]
-    public async Task Adversarial_High_Contention_Thrashing_50_Tasks_No_Double_Ownership()
+    public async Task AdversarialHigh_ContentionThrashing50TasksNoDouble_Ownership()
     {
         var provider = CreateProvider(new SqliteLockOptions
         {
@@ -188,56 +230,44 @@ public sealed class AdversarialTests : IDisposable
         });
 
         const string resource = "adv:thrashing-resource";
-        int activeOwners = 0;
-        int maxSimultaneousOwners = 0;
-        int successfulCriticalSections = 0;
+        var detector = new MutualExclusionDetector();
+        const int contenders = 50;
 
+        var barrier = new AsyncBarrier(contenders);
         var startGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int contenders = 50;
-        int ready = 0;
 
-        var tasks = Enumerable.Range(0, contenders).Select(async _ =>
+        var tasks = Enumerable.Range(0, contenders).Select(_ => Task.Run(async () =>
         {
-            Interlocked.Increment(ref ready);
-            await startGate.Task;
+            await barrier.SignalAndWaitAsync().ConfigureAwait(false);
+            await startGate.Task.ConfigureAwait(false);
 
             // Attempt acquisition with up to 2 seconds wait
             var lockResult = await provider.TryAcquireAsync(resource, TimeSpan.FromSeconds(2));
             if (lockResult.IsSuccess)
             {
-                int current = Interlocked.Increment(ref activeOwners);
-                // Update peak owners observed
-                int prevMax;
-                do
+                await using (lockResult.Value)
                 {
-                    prevMax = Volatile.Read(ref maxSimultaneousOwners);
-                    if (current <= prevMax) break;
-                } while (Interlocked.CompareExchange(ref maxSimultaneousOwners, current, prevMax) != prevMax);
-
-                // Simulate critical section
-                await Task.Delay(5);
-
-                Interlocked.Decrement(ref activeOwners);
-                Interlocked.Increment(ref successfulCriticalSections);
-
-                await lockResult.Value.DisposeAsync();
+                    await detector.ExecuteCriticalSectionAsync(async () =>
+                    {
+                        // Simulate critical section
+                        await Task.Delay(5);
+                    });
+                }
             }
-        }).ToArray();
+        })).ToArray();
 
-        while (Volatile.Read(ref ready) < contenders)
-        {
-            await Task.Yield();
-        }
-        startGate.SetResult();
+        // Deterministic zero-jitter start gate release
+        await barrier.Task.ConfigureAwait(false);
+        startGate.TrySetResult();
 
         await Task.WhenAll(tasks);
 
-        maxSimultaneousOwners.Should().Be(1, "MUTUAL EXCLUSION VIOLATION: More than 1 owner executed critical section simultaneously!");
-        successfulCriticalSections.Should().BeGreaterThan(0, "At least one contender should have succeeded");
+        detector.AssertMutualExclusion();
+        detector.TotalEntered.Should().BeGreaterThan(0, "At least one contender should have succeeded");
     }
 
     [Fact]
-    public async Task Adversarial_ExecuteWithLockAsync_Releases_On_Exception()
+    public async Task AdversarialExecuteWithLockAsync_ReleasesOn_Exception()
     {
         var provider = CreateProvider();
         const string resource = "adv:scope-exception";
@@ -256,7 +286,7 @@ public sealed class AdversarialTests : IDisposable
     }
 
     [Fact]
-    public async Task Adversarial_Connection_Severance_Detects_Loss_And_Cancels_HandleLostToken()
+    public async Task AdversarialConnection_SeveranceDetectsLossAndCancels_HandleLostToken()
     {
         // Provider with short 100ms keepalive
         await using var connection = new SqliteConnection(_connectionString);
@@ -290,5 +320,80 @@ public sealed class AdversarialTests : IDisposable
             "HandleLostToken MUST be canceled when underlying connection drops!");
 
         await handle.DisposeAsync();
+    }
+
+    public sealed class MutualExclusionDetector
+    {
+        private int _currentOwners;
+        private int _peakSimultaneousOwners;
+        private int _totalCriticalSectionsEntered;
+
+        public async Task<T> ExecuteCriticalSectionAsync<T>(Func<Task<T>> criticalAction)
+        {
+            int current = Interlocked.Increment(ref _currentOwners);
+            UpdatePeak(current);
+
+            try
+            {
+                return await criticalAction();
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _currentOwners);
+                Interlocked.Increment(ref _totalCriticalSectionsEntered);
+            }
+        }
+
+        public async Task ExecuteCriticalSectionAsync(Func<Task> criticalAction)
+        {
+            int current = Interlocked.Increment(ref _currentOwners);
+            UpdatePeak(current);
+
+            try
+            {
+                await criticalAction();
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _currentOwners);
+                Interlocked.Increment(ref _totalCriticalSectionsEntered);
+            }
+        }
+
+        private void UpdatePeak(int current)
+        {
+            int prev;
+            do
+            {
+                prev = Volatile.Read(ref _peakSimultaneousOwners);
+                if (current <= prev) break;
+            } while (Interlocked.CompareExchange(ref _peakSimultaneousOwners, current, prev) != prev);
+        }
+
+        public int PeakOwners => Volatile.Read(ref _peakSimultaneousOwners);
+        public int TotalEntered => Volatile.Read(ref _totalCriticalSectionsEntered);
+
+        public void AssertMutualExclusion()
+        {
+            PeakOwners.Should().BeInRange(0, 1,
+                "MUTUAL EXCLUSION VIOLATION: Observed {0} simultaneous owners in critical section!", PeakOwners);
+        }
+    }
+
+    private sealed class AsyncBarrier(int participantCount)
+    {
+        private int _remaining = participantCount;
+        private readonly TaskCompletionSource _tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task SignalAndWaitAsync()
+        {
+            if (Interlocked.Decrement(ref _remaining) == 0)
+            {
+                _tcs.TrySetResult();
+            }
+            return _tcs.Task;
+        }
+
+        public Task Task => _tcs.Task;
     }
 }

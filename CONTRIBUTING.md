@@ -1,6 +1,6 @@
 # Contributing to EricksonLopez.DistributedLock
 
-Thank you for your interest in contributing to **EricksonLopez.DistributedLock**! This project is an enterprise-grade, high-performance distributed locking framework for .NET 8, .NET 9, and .NET 10 with 100% Native AOT compatibility and zero-allocation error handling.
+Contribution guidelines for **EricksonLopez.DistributedLock**, a distributed locking library for .NET 10 LTS (`net10.0`) with Native AOT compatibility (Full AOT across abstractions and all six relational providers; Partial AOT on Redis due to `StackExchange.Redis`) and zero-exception Result-based coordination.
 
 To maintain professional software quality and long-term maintainability, all contributions must adhere to the standards outlined below.
 
@@ -21,7 +21,7 @@ Every pull request must preserve the following non-negotiable architectural inva
    - No runtime reflection or dynamic IL emission in hot paths.
    - All concrete provider classes and lock handles must be `sealed` to facilitate devirtualization.
 2. **Zero-Allocation Error Handling (Result Pattern)**:
-   - Contention, timeout, or lock loss must return typed `Result<T>` or `Result<IAsyncDisposable>` without throwing exceptions.
+   - Expected coordination outcomes (contention, timeout, cancellation, deadlock victimization, or lock loss) must return typed `Result<T>` or `Result<IAsyncDisposable>` without throwing control-flow exceptions (invalid arguments, disposed SQLite providers, and unhandled infrastructure/driver faults still throw explicitly).
 3. **One Type Per File**:
    - Every C# file must declare at most one top-level type whose name matches the filename.
 4. **Explicit Usings (`ImplicitUsings=disable`)**:
@@ -43,8 +43,8 @@ Every pull request must preserve the following non-negotiable architectural inva
 ## Local Development Workflow
 
 ### Prerequisites
-- [.NET 10 SDK](https://dotnet.microsoft.com/download) (or .NET 8/9 SDK)
-- [PowerShell 7+](https://github.com/PowerShell/PowerShell)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download) (`10.0.100` pinned in `global.json`)
+- PowerShell 5.1+ / [PowerShell 7+](https://github.com/PowerShell/PowerShell) (`pwsh`)
 - [Docker](https://www.docker.com/) (required for integration tests using Testcontainers)
 
 ### Build and Test
@@ -68,8 +68,8 @@ dotnet format --verify-no-changes
 Before submitting major modifications to providers or abstractions, audit mutation resistance:
 
 ```bash
-cd src/EricksonLopez.DistributedLock.PostgreSql
-dotnet-stryker --config-file stryker-config.json
+# Run from the repository root (config files live at the root)
+dotnet stryker --config-file stryker-postgresql-config.json
 ```
 
 ---

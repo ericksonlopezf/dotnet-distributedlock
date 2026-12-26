@@ -1,10 +1,9 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using System.Buffers;
-using System.Buffers.Binary;
-using System.Globalization;
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -13,14 +12,30 @@ using EricksonLopez.DistributedLock.Abstractions;
 using EricksonLopez.Result;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using MySqlConnector;
 
 namespace EricksonLopez.DistributedLock.MySql;
 
 /// <summary>
-/// Provides distributed locks backed by MySQL user-level locking functions.
+/// Provides distributed locks backed by MySQL user-level locking functions (<c>GET_LOCK</c> / <c>RELEASE_LOCK</c>).
 /// </summary>
+/// <remarks>
+/// <para>
+/// Consistency Boundary and Failure Model: MySQL user locks live inside the metadata lock subsystem of the connected
+/// MySQL server instance (not replicated across replicas). Contention, timeouts, cancellations, connection drops, and MySQL
+/// lock-wait deadlocks (<c>1213</c>) surface explicitly via <see cref="DistributedLockErrors"/>. Monotonic fencing tokens are
+/// not supported (<see cref="IDistributedLockHandle.FencingToken"/> is <see langword="null"/>).
+/// </para>
+/// <para>
+/// Lease and Session Semantics: MySQL <c>GET_LOCK</c> locks are strictly session-scoped (never transaction-bound;
+/// committing or rolling back a transaction does not release them) and remain active until <c>RELEASE_LOCK</c> or session disconnect.
+/// Optional keepalive probes (<c>SELECT 1</c>) signal <see cref="IDistributedLockHandle.HandleLostToken"/> if the session drops.
+/// </para>
+/// </remarks>
 public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
 {
+    internal const string ProviderTag = "mysql";
+
     private readonly IDbConnection? _connection;
     private readonly Func<DbConnection>? _connectionFactory;
     private readonly ILogger<MySqlDistributedLockProvider> _logger;
@@ -32,7 +47,8 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
     /// <param name="connection">The database connection used for ambient session locks.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="options">The configuration options for lock acquisition and keepalive.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connection"/> or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
     public MySqlDistributedLockProvider(
         IDbConnection connection,
         ILogger<MySqlDistributedLockProvider> logger,
@@ -41,6 +57,7 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         _connection = connection ?? throw new ArgumentNullException(nameof(connection));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _options = options ?? new MySqlLockOptions();
+        _options.Validate();
     }
 
     /// <summary>
@@ -49,7 +66,8 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
     /// <param name="connectionFactory">The delegate producing dedicated database connections per lock handle.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="options">The configuration options for lock acquisition and keepalive.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
     public MySqlDistributedLockProvider(
         Func<DbConnection> connectionFactory,
         ILogger<MySqlDistributedLockProvider> logger,
@@ -58,6 +76,7 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _options = options ?? new MySqlLockOptions();
+        _options.Validate();
     }
 
     /// <summary>
@@ -66,7 +85,8 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
     /// <param name="connectionFactory">The delegate producing dedicated database connections per lock handle.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="options">The configuration options accessor.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connectionFactory"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> contains invalid settings.</exception>
     public MySqlDistributedLockProvider(
         Func<DbConnection> connectionFactory,
         ILogger<MySqlDistributedLockProvider> logger,
@@ -81,12 +101,9 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         CancellationToken cancellationToken = default)
     {
         var handleResult = await TryAcquireHandleAsync(resourceId, cancellationToken).ConfigureAwait(false);
-        if (handleResult.IsFailure)
-        {
-            return Result<IAsyncDisposable>.Failure(handleResult.Error);
-        }
-
-        return Result<IAsyncDisposable>.Success(handleResult.Value);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <inheritdoc />
@@ -96,12 +113,9 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         CancellationToken cancellationToken = default)
     {
         var handleResult = await TryAcquireHandleAsync(resourceId, timeout, cancellationToken).ConfigureAwait(false);
-        if (handleResult.IsFailure)
-        {
-            return Result<IAsyncDisposable>.Failure(handleResult.Error);
-        }
-
-        return Result<IAsyncDisposable>.Success(handleResult.Value);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <inheritdoc />
@@ -110,12 +124,27 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         CancellationToken cancellationToken = default)
     {
         var handleResult = await AcquireHandleAsync(resourceId, cancellationToken).ConfigureAwait(false);
-        if (handleResult.IsFailure)
-        {
-            return Result<IAsyncDisposable>.Failure(handleResult.Error);
-        }
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
+    }
 
-        return Result<IAsyncDisposable>.Success(handleResult.Value);
+    /// <summary>
+    /// Acquires a distributed lock for the specified resource, blocking until granted or timeout expires.
+    /// </summary>
+    /// <param name="resourceId">The unique identifier of the resource to lock.</param>
+    /// <param name="timeout">The maximum duration to wait for the lock.</param>
+    /// <param name="cancellationToken">A token to cancel the asynchronous operation.</param>
+    /// <returns>A result containing an <see cref="IAsyncDisposable"/> handle if acquired; otherwise, the acquisition error.</returns>
+    public async Task<Result<IAsyncDisposable>> AcquireAsync(
+        string resourceId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        var handleResult = await AcquireHandleAsync(resourceId, timeout, cancellationToken).ConfigureAwait(false);
+        return handleResult.IsSuccess
+            ? Result<IAsyncDisposable>.Success(handleResult.Value)
+            : Result<IAsyncDisposable>.Failure(handleResult.Error);
     }
 
     /// <inheritdoc />
@@ -123,17 +152,21 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         string resourceId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
+        DistributedLockExtensions.ValidateResourceId(resourceId);
+        var scopeTag = _connectionFactory is not null ? DistributedLockMetrics.LockTypeSession : DistributedLockMetrics.LockTypeAmbient;
+
         if (cancellationToken.IsCancellationRequested)
         {
+            DistributedLockMetrics.RecordAcquisition(resourceId, scopeTag, DistributedLockMetrics.StatusCanceled, ProviderTag);
             return DistributedLockErrors.Canceled;
         }
 
-        var lockResource = NormalizeResourceKey(resourceId);
+        var startTimestamp = Stopwatch.GetTimestamp();
 
         if (_connectionFactory is not null)
         {
             var connection = _connectionFactory();
+            var ownershipTransferred = false;
             try
             {
                 if (connection.State != ConnectionState.Open)
@@ -141,51 +174,78 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
                     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
                 }
 
+                var lockResource = NormalizeResourceKey(GetScopedResourceId(resourceId, connection, _options));
                 var acquired = await ExecuteGetLockAsync(connection, lockResource, 0, cancellationToken).ConfigureAwait(false);
+                var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
                 if (acquired)
                 {
+                    ownershipTransferred = true;
                     _logger.LogInformation("Successfully acquired MySQL lock for resource '{ResourceId}'.", resourceId);
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                    DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
                     return Result<IDistributedLockHandle>.Success(
                         new MySqlDistributedLockHandle(connection, lockResource, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
                 }
 
-                _logger.LogWarning("Failed to acquire MySQL lock for resource '{ResourceId}'. Currently held.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "already_held");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                _logger.LogDebug("MySQL lock for resource '{ResourceId}' is currently held.", resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAlreadyHeld, ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAlreadyHeld, elapsedMs, ProviderTag);
                 return DistributedLockErrors.LockAlreadyHeld;
+            }
+            catch (MySqlException ex) when (IsDeadlockException(ex))
+            {
+                _logger.LogWarning(ex, "MySQL lock request for resource '{ResourceId}' aborted as deadlock victim ({ErrorCode}).", resourceId, ex.Number);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+                return DistributedLockErrors.DeadlockVictim;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusCanceled, ProviderTag);
                 return DistributedLockErrors.Canceled;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Unexpected error acquiring MySQL lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "error");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusError, ProviderTag);
                 throw;
+            }
+            finally
+            {
+                if (!ownershipTransferred)
+                {
+                    await connection.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
 
         try
         {
+            var lockResource = NormalizeResourceKey(GetScopedResourceId(resourceId, _connection!, _options));
             var acquired = await ExecuteGetLockAsync(_connection!, lockResource, 0, cancellationToken).ConfigureAwait(false);
+            var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
             if (acquired)
             {
-                _logger.LogInformation("Successfully acquired MySQL lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
+                _logger.LogInformation("Successfully acquired MySQL ambient lock for resource '{ResourceId}'.", resourceId);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
                 return Result<IDistributedLockHandle>.Success(new MySqlAmbientLockHandle(_connection!, resourceId, lockResource, _logger, _options.CommandTimeoutSeconds));
             }
 
-            DistributedLockMetrics.RecordAcquisition(resourceId, "session", "already_held");
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusAlreadyHeld, ProviderTag);
+            DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusAlreadyHeld, elapsedMs, ProviderTag);
             return DistributedLockErrors.LockAlreadyHeld;
+        }
+        catch (MySqlException ex) when (IsDeadlockException(ex))
+        {
+            _logger.LogWarning(ex, "MySQL ambient lock request for resource '{ResourceId}' aborted as deadlock victim ({ErrorCode}).", resourceId, ex.Number);
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+            return DistributedLockErrors.DeadlockVictim;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusCanceled, ProviderTag);
             return DistributedLockErrors.Canceled;
         }
     }
@@ -196,23 +256,30 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         TimeSpan timeout,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
-        if (timeout < TimeSpan.Zero)
+        DistributedLockExtensions.ValidateResourceId(resourceId);
+        DistributedLockExtensions.ValidateTimeout(timeout);
+
+        if (timeout == Timeout.InfiniteTimeSpan)
         {
-            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be non-negative or zero.");
+            return await AcquireHandleAsync(resourceId, cancellationToken).ConfigureAwait(false);
         }
 
+        var scopeTag = _connectionFactory is not null ? DistributedLockMetrics.LockTypeSession : DistributedLockMetrics.LockTypeAmbient;
         if (cancellationToken.IsCancellationRequested)
         {
+            DistributedLockMetrics.RecordAcquisition(resourceId, scopeTag, DistributedLockMetrics.StatusCanceled, ProviderTag);
             return DistributedLockErrors.Canceled;
         }
 
-        var lockResource = NormalizeResourceKey(resourceId);
-        var timeoutSeconds = checked((int)Math.Ceiling(timeout.TotalSeconds));
+        var timeoutSeconds = timeout.TotalSeconds >= int.MaxValue
+            ? int.MaxValue
+            : (int)Math.Ceiling(timeout.TotalSeconds);
+        var startTimestamp = Stopwatch.GetTimestamp();
 
         if (_connectionFactory is not null)
         {
             var connection = _connectionFactory();
+            var ownershipTransferred = false;
             try
             {
                 if (connection.State != ConnectionState.Open)
@@ -220,51 +287,78 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
                     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
                 }
 
+                var lockResource = NormalizeResourceKey(GetScopedResourceId(resourceId, connection, _options));
                 var acquired = await ExecuteGetLockAsync(connection, lockResource, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+                var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
                 if (acquired)
                 {
+                    ownershipTransferred = true;
                     _logger.LogInformation("Successfully acquired MySQL lock for resource '{ResourceId}' with timeout {Timeout}.", resourceId, timeout);
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                    DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
                     return Result<IDistributedLockHandle>.Success(
                         new MySqlDistributedLockHandle(connection, lockResource, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
                 }
 
-                _logger.LogWarning("Failed to acquire MySQL lock for resource '{ResourceId}' within timeout {Timeout}.", resourceId, timeout);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "timeout");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                _logger.LogDebug("Failed to acquire MySQL lock for resource '{ResourceId}' within timeout {Timeout}.", resourceId, timeout);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusTimeout, ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusTimeout, elapsedMs, ProviderTag);
                 return DistributedLockErrors.Timeout;
+            }
+            catch (MySqlException ex) when (IsDeadlockException(ex))
+            {
+                _logger.LogWarning(ex, "MySQL lock request for resource '{ResourceId}' aborted as deadlock victim ({ErrorCode}).", resourceId, ex.Number);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+                return DistributedLockErrors.DeadlockVictim;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusCanceled, ProviderTag);
                 return DistributedLockErrors.Canceled;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Unexpected error acquiring MySQL lock with timeout for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "error");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusError, ProviderTag);
                 throw;
+            }
+            finally
+            {
+                if (!ownershipTransferred)
+                {
+                    await connection.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
 
         try
         {
+            var lockResource = NormalizeResourceKey(GetScopedResourceId(resourceId, _connection!, _options));
             var acquired = await ExecuteGetLockAsync(_connection!, lockResource, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+            var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
             if (acquired)
             {
-                _logger.LogInformation("Successfully acquired MySQL lock for resource '{ResourceId}' with timeout {Timeout}.", resourceId, timeout);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
+                _logger.LogInformation("Successfully acquired MySQL ambient lock for resource '{ResourceId}' with timeout {Timeout}.", resourceId, timeout);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
                 return Result<IDistributedLockHandle>.Success(new MySqlAmbientLockHandle(_connection!, resourceId, lockResource, _logger, _options.CommandTimeoutSeconds));
             }
 
-            DistributedLockMetrics.RecordAcquisition(resourceId, "session", "timeout");
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusTimeout, ProviderTag);
+            DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusTimeout, elapsedMs, ProviderTag);
             return DistributedLockErrors.Timeout;
+        }
+        catch (MySqlException ex) when (IsDeadlockException(ex))
+        {
+            _logger.LogWarning(ex, "MySQL ambient lock request for resource '{ResourceId}' aborted as deadlock victim ({ErrorCode}).", resourceId, ex.Number);
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+            return DistributedLockErrors.DeadlockVictim;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusCanceled, ProviderTag);
             return DistributedLockErrors.Canceled;
         }
     }
@@ -274,15 +368,22 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         string resourceId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(resourceId);
-        var lockResource = NormalizeResourceKey(resourceId);
+        DistributedLockExtensions.ValidateResourceId(resourceId);
+        var scopeTag = _connectionFactory is not null ? DistributedLockMetrics.LockTypeSession : DistributedLockMetrics.LockTypeAmbient;
 
-        // In MySQL GET_LOCK, passing a very large timeout (e.g. 0x7FFFFFFF) simulates blocking indefinitely
-        const int infiniteTimeout = int.MaxValue;
+        if (cancellationToken.IsCancellationRequested)
+        {
+            DistributedLockMetrics.RecordAcquisition(resourceId, scopeTag, DistributedLockMetrics.StatusCanceled, ProviderTag);
+            return DistributedLockErrors.Canceled;
+        }
+
+        var timeoutChunk = Math.Max(1, _options.MaxAcquisitionTimeoutSeconds);
+        var startTimestamp = Stopwatch.GetTimestamp();
 
         if (_connectionFactory is not null)
         {
             var connection = _connectionFactory();
+            var ownershipTransferred = false;
             try
             {
                 if (connection.State != ConnectionState.Open)
@@ -290,53 +391,117 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
                     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                var acquired = await ExecuteGetLockAsync(connection, lockResource, infiniteTimeout, cancellationToken).ConfigureAwait(false);
-                if (acquired)
-                {
-                    _logger.LogInformation("Successfully acquired blocking MySQL lock for resource '{ResourceId}'.", resourceId);
-                    DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
-                    return Result<IDistributedLockHandle>.Success(
-                        new MySqlDistributedLockHandle(connection, lockResource, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
-                }
+                var lockResource = NormalizeResourceKey(GetScopedResourceId(resourceId, connection, _options));
 
-                _logger.LogWarning("Failed to acquire blocking MySQL lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "already_held");
-                await connection.DisposeAsync().ConfigureAwait(false);
-                return DistributedLockErrors.LockAlreadyHeld;
+                while (true)
+                {
+                    var chunkStart = Stopwatch.GetTimestamp();
+                    var acquired = await ExecuteGetLockAsync(connection, lockResource, timeoutChunk, cancellationToken).ConfigureAwait(false);
+                    var chunkElapsed = Stopwatch.GetElapsedTime(chunkStart);
+                    if (acquired)
+                    {
+                        ownershipTransferred = true;
+                        var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                        _logger.LogInformation("Successfully acquired blocking MySQL lock for resource '{ResourceId}'.", resourceId);
+                        DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                        DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
+                        return Result<IDistributedLockHandle>.Success(
+                            new MySqlDistributedLockHandle(connection, lockResource, resourceId, _logger, _options.KeepaliveCadence, _options.CommandTimeoutSeconds));
+                    }
+
+                    if (chunkElapsed < TimeSpan.FromSeconds(timeoutChunk * 0.5))
+                    {
+                        var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                        DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusTimeout, ProviderTag);
+                        DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusTimeout, elapsedMs, ProviderTag);
+                        return DistributedLockErrors.Timeout;
+                    }
+                }
+            }
+            catch (MySqlException ex) when (IsDeadlockException(ex))
+            {
+                _logger.LogWarning(ex, "Blocking MySQL lock request for resource '{ResourceId}' aborted as deadlock victim ({ErrorCode}).", resourceId, ex.Number);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+                return DistributedLockErrors.DeadlockVictim;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusCanceled, ProviderTag);
                 return DistributedLockErrors.Canceled;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Unexpected error acquiring blocking MySQL lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "error");
-                await connection.DisposeAsync().ConfigureAwait(false);
+                DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusError, ProviderTag);
                 throw;
+            }
+            finally
+            {
+                if (!ownershipTransferred)
+                {
+                    await connection.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
 
         try
         {
-            var acquired = await ExecuteGetLockAsync(_connection!, lockResource, infiniteTimeout, cancellationToken).ConfigureAwait(false);
-            if (acquired)
+            var lockResource = NormalizeResourceKey(GetScopedResourceId(resourceId, _connection!, _options));
+            while (true)
             {
-                _logger.LogInformation("Successfully acquired blocking MySQL lock for resource '{ResourceId}'.", resourceId);
-                DistributedLockMetrics.RecordAcquisition(resourceId, "session", "acquired");
-                return Result<IDistributedLockHandle>.Success(new MySqlAmbientLockHandle(_connection!, resourceId, lockResource, _logger, _options.CommandTimeoutSeconds));
-            }
+                var chunkStart = Stopwatch.GetTimestamp();
+                var acquired = await ExecuteGetLockAsync(_connection!, lockResource, timeoutChunk, cancellationToken).ConfigureAwait(false);
+                var chunkElapsed = Stopwatch.GetElapsedTime(chunkStart);
+                if (acquired)
+                {
+                    var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                    _logger.LogInformation("Successfully acquired blocking MySQL ambient lock for resource '{ResourceId}'.", resourceId);
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusAcquired, ProviderTag);
+                    DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusAcquired, elapsedMs, ProviderTag);
+                    return Result<IDistributedLockHandle>.Success(new MySqlAmbientLockHandle(_connection!, resourceId, lockResource, _logger, _options.CommandTimeoutSeconds));
+                }
 
-            DistributedLockMetrics.RecordAcquisition(resourceId, "session", "already_held");
-            return DistributedLockErrors.LockAlreadyHeld;
+                if (chunkElapsed < TimeSpan.FromSeconds(timeoutChunk * 0.5))
+                {
+                    var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+                    DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusTimeout, ProviderTag);
+                    DistributedLockMetrics.RecordWaitDuration(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusTimeout, elapsedMs, ProviderTag);
+                    return DistributedLockErrors.Timeout;
+                }
+            }
+        }
+        catch (MySqlException ex) when (IsDeadlockException(ex))
+        {
+            _logger.LogWarning(ex, "Blocking MySQL ambient lock request for resource '{ResourceId}' aborted as deadlock victim ({ErrorCode}).", resourceId, ex.Number);
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusDeadlockVictim, ProviderTag);
+            return DistributedLockErrors.DeadlockVictim;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            DistributedLockMetrics.RecordAcquisition(resourceId, "session", "canceled");
+            DistributedLockMetrics.RecordAcquisition(resourceId, DistributedLockMetrics.LockTypeAmbient, DistributedLockMetrics.StatusCanceled, ProviderTag);
             return DistributedLockErrors.Canceled;
         }
+    }
+
+    /// <inheritdoc cref="IDistributedLockProvider.AcquireHandleAsync(string, TimeSpan, CancellationToken)" />
+    public Task<Result<IDistributedLockHandle>> AcquireHandleAsync(
+        string resourceId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+        => TryAcquireHandleAsync(resourceId, timeout, cancellationToken);
+
+    internal static bool IsDeadlockException(MySqlException ex) =>
+        ex.Number is 3058 or 1213;
+
+    internal static bool InterpretGetLockScalar(object? result, string lockResource)
+    {
+        if (result is null || Convert.IsDBNull(result))
+        {
+            throw new InvalidOperationException(
+                $"MySQL GET_LOCK returned NULL for resource '{lockResource}', indicating an internal server error (such as out-of-memory or killed session).");
+        }
+
+        return Convert.ToInt32(result, CultureInfo.InvariantCulture) == 1;
     }
 
     private async Task<bool> ExecuteGetLockAsync(
@@ -347,11 +512,15 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        var commandTimeout = timeoutSeconds < 0 || timeoutSeconds >= int.MaxValue - 15
+            ? 0
+            : Math.Max(_options.CommandTimeoutSeconds, timeoutSeconds + 15);
+
         if (connection is DbConnection dbConnection)
         {
             await using var command = dbConnection.CreateCommand();
             command.CommandText = "SELECT GET_LOCK(@Resource, @Timeout);";
-            command.CommandTimeout = _options.CommandTimeoutSeconds;
+            command.CommandTimeout = commandTimeout;
 
             var pResource = command.CreateParameter();
             pResource.ParameterName = "@Resource";
@@ -364,17 +533,12 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
             command.Parameters.Add(pTimeout);
 
             var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-            if (result is null || Convert.IsDBNull(result))
-            {
-                return false;
-            }
-
-            return Convert.ToInt32(result, CultureInfo.InvariantCulture) == 1;
+            return InterpretGetLockScalar(result, lockResource);
         }
 
         using var syncCommand = connection.CreateCommand();
         syncCommand.CommandText = "SELECT GET_LOCK(@Resource, @Timeout);";
-        syncCommand.CommandTimeout = _options.CommandTimeoutSeconds;
+        syncCommand.CommandTimeout = commandTimeout;
 
         var syncPResource = syncCommand.CreateParameter();
         syncPResource.ParameterName = "@Resource";
@@ -387,49 +551,69 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         syncCommand.Parameters.Add(syncPTimeout);
 
         var syncResult = syncCommand.ExecuteScalar();
-        if (syncResult is null || Convert.IsDBNull(syncResult))
-        {
-            return false;
-        }
-
-        return Convert.ToInt32(syncResult, CultureInfo.InvariantCulture) == 1;
+        return InterpretGetLockScalar(syncResult, lockResource);
     }
 
-    private static bool IsAllHex64(string s)
+    internal static string GetScopedResourceId(string resourceId, IDbConnection connection, MySqlLockOptions? options)
     {
-        if (s.Length != 64) return false;
-        foreach (var c in s)
-        {
-            if (!char.IsAsciiHexDigit(c)) return false;
-        }
-        return true;
-    }
-
-    private static string NormalizeResourceKey(string resourceId)
-    {
-        if (resourceId.Length <= 64 && !IsAllHex64(resourceId))
+        if (options is null)
         {
             return resourceId;
         }
 
-        Span<byte> utf8Bytes = stackalloc byte[256];
-        byte[]? rented = null;
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-        Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
+        string? scope = null;
+        if (!string.IsNullOrEmpty(options.DatabaseScope))
         {
-            int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer[..count], hash);
-            return Convert.ToHexString(hash);
+            scope = options.DatabaseScope;
         }
-        finally
+        else if (options.ScopeToDatabase && !string.IsNullOrWhiteSpace(connection.Database))
         {
-            if (rented is not null)
+            scope = connection.Database;
+        }
+
+        if (string.IsNullOrEmpty(scope))
+        {
+            return resourceId;
+        }
+
+        return $"{EscapeScopePrefix(scope)}:{resourceId}";
+    }
+
+    private static string EscapeScopePrefix(string scope)
+    {
+        if (scope.IndexOfAny([':', '\\']) < 0)
+        {
+            return scope;
+        }
+
+        var builder = new StringBuilder(scope.Length + 4);
+        for (var i = 0; i < scope.Length; i++)
+        {
+            var ch = scope[i];
+            if (ch is '\\' or ':')
             {
-                ArrayPool<byte>.Shared.Return(rented);
+                builder.Append('\\');
             }
+
+            builder.Append(ch);
         }
+
+        return builder.ToString();
+    }
+
+    internal static string NormalizeResourceKey(string resourceId)
+    {
+        if (resourceId.Length <= 64)
+        {
+            return resourceId;
+        }
+
+        // MySQL GET_LOCK names are case-insensitive; fold case prior to SHA-256 so >64-char keys preserve case-insensitivity.
+        var folded = resourceId.ToLowerInvariant();
+        var bytes = Encoding.UTF8.GetBytes(folded);
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(bytes, hash);
+        return Convert.ToHexString(hash);
     }
 
     private sealed class MySqlAmbientLockHandle : IDistributedLockHandle
@@ -438,6 +622,7 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
         private readonly string _lockResource;
         private readonly ILogger _logger;
         private readonly int _commandTimeoutSeconds;
+        private readonly long _startTimestamp = Stopwatch.GetTimestamp();
         private int _isDisposed;
 
         public MySqlAmbientLockHandle(
@@ -452,25 +637,7 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
             _lockResource = lockResource;
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _commandTimeoutSeconds = commandTimeoutSeconds;
-
-            Span<byte> utf8Bytes = stackalloc byte[256];
-            byte[]? rented = null;
-            int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-            Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-            try
-            {
-                int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-                Span<byte> hash = stackalloc byte[32];
-                SHA256.HashData(buffer[..count], hash);
-                LockId = BinaryPrimitives.ReadInt64LittleEndian(hash);
-            }
-            finally
-            {
-                if (rented is not null)
-                {
-                    ArrayPool<byte>.Shared.Return(rented);
-                }
-            }
+            LockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
         }
 
         public string ResourceId { get; }
@@ -488,6 +655,7 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
             {
                 if (_connection.State == ConnectionState.Open)
                 {
+                    object? scalar;
                     if (_connection is DbConnection dbConn)
                     {
                         await using var command = dbConn.CreateCommand();
@@ -499,7 +667,7 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
                         p.Value = _lockResource;
                         command.Parameters.Add(p);
 
-                        await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+                        scalar = await command.ExecuteScalarAsync().ConfigureAwait(false);
                     }
                     else
                     {
@@ -512,15 +680,22 @@ public sealed class MySqlDistributedLockProvider : IDistributedLockProvider
                         p.Value = _lockResource;
                         command.Parameters.Add(p);
 
-                        command.ExecuteNonQuery();
+                        scalar = command.ExecuteScalar();
                     }
 
-                    _logger.LogInformation("Released MySQL ambient lock for resource '{ResourceId}'.", ResourceId);
+                    if (scalar is not null && !Convert.IsDBNull(scalar) && Convert.ToInt32(scalar, CultureInfo.InvariantCulture) != 1)
+                    {
+                        _logger.LogWarning("MySQL ambient RELEASE_LOCK returned {ReleaseResult} for resource '{ResourceId}'.", scalar, ResourceId);
+                    }
                 }
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Error releasing MySQL ambient lock for resource '{ResourceId}'.", ResourceId);
+            }
+            finally
+            {
+                DistributedLockMetrics.RecordHoldDuration(ResourceId, DistributedLockMetrics.LockTypeAmbient, Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds, ProviderTag);
             }
         }
     }

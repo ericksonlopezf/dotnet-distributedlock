@@ -45,7 +45,7 @@ public sealed class ExtremeContentionTests : IDisposable
     }
 
     [Fact]
-    public async Task RunContentionScenarios_RecordMetrics()
+    public async Task RunContentionScenarios_DefaultScenario_RecordMetrics()
     {
         int[] contenderCounts = [1, 2, 10, 50, 100, 500, 1000];
         var results = new List<ContentionMetricsRecord>();
@@ -95,7 +95,7 @@ public sealed class ExtremeContentionTests : IDisposable
         }
         sb.AppendLine("]");
 
-        string targetDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "..", "MEGA-AUDITORIA", "artifacts", "concurrency");
+        string targetDir = Path.Combine(Path.GetTempPath(), "EricksonLopez.DistributedLock.IntegrationTests", "concurrency");
         Directory.CreateDirectory(targetDir);
         await File.WriteAllTextAsync(Path.Combine(targetDir, "contention_results.json"), sb.ToString());
     }

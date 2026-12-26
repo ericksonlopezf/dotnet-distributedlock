@@ -6,7 +6,7 @@
     <RootNamespace>EricksonLopez.DistributedLock.MySql</RootNamespace>
     <PackageId>EricksonLopez.DistributedLock.MySql</PackageId>
     <Description>MySQL user-level lock provider implementing IDistributedLockProvider for the EricksonLopez platform using GET_LOCK / RELEASE_LOCK via MySqlConnector. Features 100% Native AOT compatibility, zero-allocation error handling, and OpenTelemetry instrumentation.</Description>
-    <PackageTags>$(CommonPackageTags);mysql;mysqlconnector;user-lock;get-lock;opentelemetry</PackageTags>
+    <PackageTags>$(CommonPackageTags);distributed-lock;mysql;mysqlconnector;user-lock;get-lock;concurrency</PackageTags>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
 
@@ -19,6 +19,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EricksonLopez.DistributedLock.Abstractions\EricksonLopez.DistributedLock.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\docs\nuget\readme-mysql.md" Pack="true" PackagePath="README.md" />
   </ItemGroup>
 
 </Project>

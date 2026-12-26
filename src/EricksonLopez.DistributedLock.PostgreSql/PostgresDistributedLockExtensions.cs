@@ -21,17 +21,21 @@ public static class PostgresDistributedLockExtensions
     /// <param name="connectionFactory">The factory delegate used to instantiate dedicated database connections.</param>
     /// <param name="configure">The optional configuration action for <see cref="PostgresLockOptions"/>.</param>
     /// <returns>The configured service collection.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="connectionFactory"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="connectionFactory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Configured <see cref="PostgresLockOptions"/> values are invalid.</exception>
+    /// <exception cref="InvalidOperationException">Thrown at lock acquisition time if <paramref name="connectionFactory"/> returns <see langword="null"/> or a connection not deriving from <see cref="DbConnection"/>.</exception>
     public static IServiceCollection AddPostgresDistributedLock(
         this IServiceCollection services,
         Func<IServiceProvider, DbConnection> connectionFactory,
         Action<PostgresLockOptions>? configure = null)
     {
-        ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(connectionFactory);
 
         if (configure is not null)
         {
+            var probe = new PostgresLockOptions();
+            configure(probe);
+            probe.Validate();
             services.Configure(configure);
         }
 
@@ -52,22 +56,21 @@ public static class PostgresDistributedLockExtensions
     /// <param name="connectionFactory">The factory delegate used to instantiate database connections.</param>
     /// <param name="configure">The optional configuration action for <see cref="PostgresLockOptions"/>.</param>
     /// <returns>The configured service collection.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="connectionFactory"/> is <see langword="null"/></exception>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown at runtime (during the first lock acquisition) when <paramref name="connectionFactory"/> produces a connection
-    /// that is not an instance of <see cref="DbConnection"/>. The PostgreSQL provider requires a concrete
-    /// <see cref="DbConnection"/> subclass (e.g., <c>NpgsqlConnection</c>) for command execution.
-    /// </exception>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> or <paramref name="connectionFactory"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Configured <see cref="PostgresLockOptions"/> values are invalid.</exception>
+    /// <exception cref="InvalidOperationException">Thrown at lock acquisition time if <paramref name="connectionFactory"/> returns <see langword="null"/> or a connection not deriving from <see cref="DbConnection"/>.</exception>
     public static IServiceCollection AddPostgresDistributedLock(
         this IServiceCollection services,
         Func<IServiceProvider, IDbConnection> connectionFactory,
         Action<PostgresLockOptions>? configure = null)
     {
-        ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(connectionFactory);
 
         if (configure is not null)
         {
+            var probe = new PostgresLockOptions();
+            configure(probe);
+            probe.Validate();
             services.Configure(configure);
         }
 

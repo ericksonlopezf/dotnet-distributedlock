@@ -12,7 +12,7 @@ Accepted
 
 ---
 
-[Index](README.md) | [Next: ADR-002 →](adr-002-distributed-lock-options-and-di-registration.md)
+[Index](readme.md) | [Next: ADR-002 →](adr-002-distributed-lock-options-and-di-registration.md)
 
 ---
 
@@ -106,7 +106,7 @@ To preserve simplicity, maintainability, portability, and Native AOT compatibili
 - **Zero Additional Infrastructure**: Leverages the existing PostgreSQL engine without managing Redis, Consul, or ZooKeeper clusters.
 - **100% Native AOT & Trimming Compliant**: Native compilation without reflection or trimming warnings using pure ADO.NET commands.
 - **Operational Resilience**: Proactive session-loss detection via keepalive and cooperative cancellation via `HandleLostToken`.
-- **Seamless Ecosystem Integration**: Synergizes cleanly with `EricksonLopez.Result`, `EricksonLopez.Transaction`, and `EricksonLopez.Concurrency`.
+- **Ecosystem Integration**: Composes directly with `EricksonLopez.Result`, `EricksonLopez.Transaction`, and `EricksonLopez.Concurrency`.
 
 ### Negative and Mitigations
 - **Connection Consumption**: Each active session lock holds a dedicated physical connection.
@@ -116,4 +116,4 @@ To preserve simplicity, maintainability, portability, and Native AOT compatibili
 
 ---
 
-[Index](README.md) | [Next: ADR-002 →](adr-002-distributed-lock-options-and-di-registration.md)
+[Index](readme.md) | [Next: ADR-002 →](adr-002-distributed-lock-options-and-di-registration.md)

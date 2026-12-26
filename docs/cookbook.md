@@ -1,599 +1,748 @@
 # Distributed Locking Cookbook — EricksonLopez.DistributedLock
 
-> **12 Production-Ready Recipes for High-Throughput Distributed Coordination in .NET**  
-> **Version**: 1.0.0 | **Ecosystem**: `EricksonLopez.*` | **Target Runtimes**: .NET 8.0, .NET 9.0, .NET 10.0
+> **Production-Hardened Recipes for Distributed Mutual Exclusion, Fencing & Resilience**  
+> **Target Framework**: .NET 10.0 LTS (`net10.0`) | **Invariants**: `EricksonLopez.Result`, `<ImplicitUsings>disable</ImplicitUsings>`, Native AOT Friendly
 
 ---
 
-## Recipe Index
+## Recipe 1: Non-Blocking Immediate Lock Acquisition for Scheduled Workers
 
-1. [Recipe 1: Non-Blocking Immediate Attempt](#recipe-1-non-blocking-immediate-attempt)
-2. [Recipe 2: Bounded Waiting with Jittered Exponential Backoff](#recipe-2-bounded-waiting-with-jittered-exponential-backoff)
-3. [Recipe 3: Declarative Scope Guard with Automatic Token Linking](#recipe-3-declarative-scope-guard-with-automatic-token-linking)
-4. [Recipe 4: Database Transaction-Bound Advisory Locks](#recipe-4-database-transaction-bound-advisory-locks)
-5. [Recipe 5: Long-Running Worker Socket Severance Detection](#recipe-5-long-running-worker-socket-severance-detection)
-6. [Recipe 6: Monotonic Fencing Token Validation for Storage Writes](#recipe-6-monotonic-fencing-token-validation-for-storage-writes)
-7. [Recipe 7: OpenTelemetry Metrics Instrumentation & Monitoring](#recipe-7-opentelemetry-metrics-instrumentation--monitoring)
-8. [Recipe 8: Multi-Engine Dialect Switching via Environment Configuration](#recipe-8-multi-engine-dialect-switching-via-environment-configuration)
-9. [Recipe 9: Declarative Attribute Processing in CQRS / MediatR Pipelines](#recipe-9-declarative-attribute-processing-in-cqrs--mediatr-pipelines)
-10. [Recipe 10: Graceful Host Shutdown & CancellationToken Propagation](#recipe-10-graceful-host-shutdown--cancellationtoken-propagation)
-11. [Recipe 11: Blocking Acquire Overloads](#recipe-11-blocking-acquire-overloads)
-12. [Recipe 12: Transaction Lock Blocking & DbTransaction Overloads](#recipe-12-transaction-lock-blocking--dbtransaction-overloads)
+### Problem
+In multi-replica Kubernetes deployments or serverless cron schedules, multiple worker instances trigger the same periodic maintenance routine simultaneously. Using blocking waits causes replicas to queue up and run the maintenance job back-to-back, multiplying database load.
 
----
+### Solution
+Invoke `IDistributedLockProvider.TryAcquireAsync(string, CancellationToken)` without a timeout so only the first replica enters the critical section while competing replicas receive `DistributedLockErrors.LockAlreadyHeld` immediately and exit without exception overhead.
 
-### Recipe 1: Non-Blocking Immediate Attempt
-
-#### Problem
-You need to attempt lock acquisition for a periodic maintenance job. If another replica is already processing the task, this worker should skip execution immediately without blocking threads or waiting.
-
-#### Solution: `provider.TryAcquireAsync(key)`
-```csharp
-using System;
-using System.Threading;
-using System.Threading.Tasks;
-using EricksonLopez.DistributedLock.Abstractions;
-
-public async Task RunBackgroundMaintenanceAsync(
-    IDistributedLockProvider provider,
-    CancellationToken ct)
-{
-    var lockResult = await provider.TryAcquireAsync("jobs:cleanup:audit-logs", ct);
-    if (lockResult.IsFailure)
-    {
-        // Concurrently held by another worker replica — skip execution gracefully
-        return;
-    }
-
-    await using (lockResult.Value)
-    {
-        await PurgeExpiredAuditRecordsAsync(ct);
-    } // Handle disposed, releasing the lock back to the database
-}
-```
-
----
-
-### Recipe 2: Bounded Waiting with Jittered Exponential Backoff
-
-#### Problem
-A checkout operation can tolerate waiting up to 5 seconds if a previous request is finishing, but must fail deterministically with a typed timeout error if that duration is exceeded.
-
-#### Solution: `provider.TryAcquireAsync(key, timeout, cancellationToken)`
+### Complete Code
 ```csharp
 using System;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
 using EricksonLopez.Result;
-
-public async Task<Result<OrderReceipt>> CheckoutAsync(
-    IDistributedLockProvider provider,
-    string customerId,
-    CancellationToken ct)
-{
-    var timeout = TimeSpan.FromSeconds(5);
-    var lockResult = await provider.TryAcquireAsync($"checkout:{customerId}", timeout, ct);
-
-    if (lockResult.IsFailure)
-    {
-        if (lockResult.Error == DistributedLockErrors.Timeout)
-        {
-            return Result<OrderReceipt>.Failure(
-                new Error("Checkout.Busy", "Another order is being processed for this account. Please try again."));
-        }
-
-        return Result<OrderReceipt>.Failure(lockResult.Error);
-    }
-
-    await using (lockResult.Value)
-    {
-        return await ProcessOrderPaymentAsync(customerId, ct);
-    }
-}
-```
-
----
-
-### Recipe 3: Declarative Scope Guard with Automatic Token Linking
-
-#### Problem
-You want to execute a critical section without manually managing `await using` blocks or forgetting to link the cancellation token with unexpected socket drop detection.
-
-#### Solution: `provider.ExecuteWithLockAsync<T>(key, action, ct)`
-```csharp
-using System.Threading;
-using System.Threading.Tasks;
-using EricksonLopez.DistributedLock.Abstractions;
-using EricksonLopez.Result;
-
-public async Task<Result<InventoryAllocation>> AllocateStockAsync(
-    IDistributedLockProvider provider,
-    string sku,
-    int quantity,
-    CancellationToken ct)
-{
-    return await provider.ExecuteWithLockAsync(
-        $"inventory:sku:{sku}",
-        async (linkedToken) =>
-        {
-            // linkedToken fires if caller cancels OR if backend connection is severed
-            return await DecrementWarehouseStockAsync(sku, quantity, linkedToken);
-        },
-        ct);
-}
-```
-
----
-
-### Recipe 4: Database Transaction-Bound Advisory Locks
-
-#### Problem
-When running behind PgBouncer or ProxySQL in `pool_mode = transaction`, session locks can leak across physical connections. You require a lock that strictly binds to an existing `DbTransaction` and releases automatically upon commit or rollback.
-
-#### Solution: `dbTransaction.TryAcquireInTransactionAsync(key, logger)`
-```csharp
-using System.Data.Common;
-using System.Threading;
-using System.Threading.Tasks;
-using EricksonLopez.DistributedLock.PostgreSql;
 using Microsoft.Extensions.Logging;
 
-public async Task<bool> ExecuteTransactionalRebalanceAsync(
-    DbConnection connection,
-    ILogger logger,
-    CancellationToken ct)
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public sealed class OpportunisticCleanupWorker(
+    IDistributedLockProvider lockProvider,
+    ILogger<OpportunisticCleanupWorker> logger)
 {
-    await using var tx = await connection.BeginTransactionAsync(ct);
-
-    // Acquires pg_try_advisory_xact_lock on the ambient transaction
-    var lockResult = await tx.TryAcquireInTransactionAsync("rebalance:ledger:global", logger, ct);
-    if (lockResult.IsFailure)
+    public async Task RunMaintenanceCycleAsync(CancellationToken cancellationToken)
     {
-        await tx.RollbackAsync(ct);
-        return false;
-    }
+        const string lockKey = "jobs:cleanup:audit-logs";
 
-    await ExecuteLedgerPostingsAsync(tx, ct);
-
-    // Lock is automatically released on commit or rollback by PostgreSQL
-    await tx.CommitAsync(ct);
-    return true;
-}
-```
-
----
-
-### Recipe 5: Long-Running Worker Socket Severance Detection
-
-#### Problem
-A worker executing a multi-minute synchronization process must abort immediately if its database TCP connection drops or a backend failover occurs, preventing corrupted split-brain writes.
-
-#### Solution: `handle.HandleLostToken`
-```csharp
-using System.Threading;
-using System.Threading.Tasks;
-using EricksonLopez.DistributedLock.Abstractions;
-
-public async Task ProcessMassiveSyncJobAsync(
-    IDistributedLockProvider provider,
-    CancellationToken stoppingToken)
-{
-    var handleResult = await provider.TryAcquireHandleAsync("jobs:sync:catalog", stoppingToken);
-    if (handleResult.IsFailure)
-    {
-        return;
-    }
-
-    await using var handle = handleResult.Value;
-
-    // Link caller cancellation token with the proactive keepalive loss detector
-    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
-        stoppingToken,
-        handle.HandleLostToken);
-
-    while (!linkedCts.Token.IsCancellationRequested)
-    {
-        var batch = await FetchNextBatchAsync(linkedCts.Token);
-        if (batch.IsEmpty) break;
-
-        await ProcessBatchAsync(batch, linkedCts.Token);
-    }
-}
-```
-
----
-
-### Recipe 6: Monotonic Fencing Token Validation for Storage Writes
-
-#### Problem
-Guard against Stop-The-World (STW) Garbage Collection pauses where a worker stalls beyond the lock lease, another node takes ownership, and the stalled worker resumes and writes stale data.
-
-#### Solution: `handle.FencingToken`
-```csharp
-using System.Threading;
-using System.Threading.Tasks;
-using Dapper;
-using EricksonLopez.DistributedLock.Abstractions;
-
-public async Task UpdateDocumentWithFencingAsync(
-    IDistributedLockProvider provider,
-    string documentId,
-    string updatedContent,
-    DbConnection dbConnection,
-    CancellationToken ct)
-{
-    var handleResult = await provider.TryAcquireHandleAsync($"docs:{documentId}", ct);
-    if (handleResult.IsFailure)
-    {
-        return;
-    }
-
-    await using var handle = handleResult.Value;
-    var fencingToken = handle.FencingToken ?? DateTime.UtcNow.Ticks;
-
-    const string sql = @"
-        UPDATE documents
-        SET content = @Content, last_fencing_token = @Token
-        WHERE id = @Id AND (last_fencing_token IS NULL OR last_fencing_token < @Token);";
-
-    var rows = await dbConnection.ExecuteAsync(sql, new
-    {
-        Content = updatedContent,
-        Token = fencingToken,
-        Id = documentId
-    });
-
-    if (rows == 0)
-    {
-        throw new InvalidOperationException("Optimistic concurrency violation: Stale write rejected by fencing token.");
-    }
-}
-```
-
----
-
-### Recipe 7: OpenTelemetry Metrics Instrumentation & Monitoring
-
-#### Problem
-Monitor lock contention, acquisition latencies, and unexpected loss incidents across your microservice cluster in Grafana / Prometheus.
-
-#### Solution: Subscribe to `DistributedLockMetrics.MeterName`
-```csharp
-using EricksonLopez.DistributedLock.Abstractions;
-using Microsoft.Extensions.DependencyInjection;
-using OpenTelemetry.Metrics;
-
-builder.Services.AddOpenTelemetry()
-    .WithMetrics(metrics =>
-    {
-        metrics
-            .AddMeter(DistributedLockMetrics.MeterName)
-            .AddPrometheusExporter();
-    });
-```
-
----
-
-### Recipe 8: Multi-Engine Dialect Switching via Environment Configuration
-
-#### Problem
-Use lightweight SQLite for local developer workstations and unit testing, while dynamically activating PostgreSQL or SQL Server in staging and production environments.
-
-#### Solution: Environment-conditional DI registration
-```csharp
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-
-public static void ConfigureLockStorage(IServiceCollection services, IHostEnvironment env, IConfiguration config)
-{
-    if (env.IsDevelopment())
-    {
-        // Local SQLite file coordination
-        services.AddSqliteDistributedLock(config.GetConnectionString("SqliteLock") ?? "Data Source=local_locks.db;");
-    }
-    else
-    {
-        // Production PostgreSQL advisory locks
-        services.AddPostgresDistributedLock(
-            sp => new Npgsql.NpgsqlConnection(config.GetConnectionString("PostgreSql")!));
-    }
-}
-```
-
----
-
-### Recipe 9: Declarative Attribute Processing in CQRS / MediatR Pipelines
-
-#### Problem
-Enforce serialized processing on aggregate roots without polluting command handlers with explicit lock acquisition code.
-
-#### Solution: `[DistributedLock]` attribute with MediatR pipeline behavior
-```csharp
-using System;
-using System.Reflection;
-using System.Threading;
-using System.Threading.Tasks;
-using EricksonLopez.DistributedLock.Abstractions;
-using MediatR;
-
-// 1. Tag the command declaratively
-[DistributedLock("orders:{OrderId}", TimeoutSeconds = 5)]
-public record ProcessOrderCommand(Guid OrderId, decimal Total) : IRequest<bool>;
-
-// 2. IPipelineBehavior automatically inspects metadata
-public sealed class DistributedLockBehavior<TRequest, TResponse> : IPipelineBehavior<TRequest, TResponse>
-    where TRequest : notnull
-{
-    private readonly IDistributedLockProvider _lockProvider;
-
-    public DistributedLockBehavior(IDistributedLockProvider lockProvider)
-    {
-        _lockProvider = lockProvider;
-    }
-
-    public async Task<TResponse> Handle(
-        TRequest request,
-        RequestHandlerDelegate<TResponse> next,
-        CancellationToken cancellationToken)
-    {
-        var lockAttr = typeof(TRequest).GetCustomAttribute<DistributedLockAttribute>();
-        if (lockAttr is null)
+        Result<IAsyncDisposable> lockResult = await lockProvider.TryAcquireAsync(lockKey, cancellationToken);
+        if (lockResult.IsFailure)
         {
-            return await next();
+            if (lockResult.Error == DistributedLockErrors.LockAlreadyHeld)
+            {
+                logger.LogDebug("Lock '{LockKey}' is held by another replica; skipping cycle.", lockKey);
+                return;
+            }
+
+            logger.LogWarning("Lock acquisition aborted for '{LockKey}': {Code}", lockKey, lockResult.Error.Code);
+            return;
         }
 
-        // Resolve dynamic key pattern (e.g., replace {OrderId})
-        var resourceKey = ResolveKey(lockAttr.ResourceKeyPattern, request);
-        var timeout = TimeSpan.FromSeconds(lockAttr.TimeoutSeconds);
+        await using (lockResult.Value)
+        {
+            await Task.Delay(50, cancellationToken);
+        }
+    }
+}
+```
 
-        var result = await _lockProvider.TryAcquireAsync(resourceKey, timeout, cancellationToken);
+### Explanation
+1. `TryAcquireAsync(lockKey, cancellationToken)` performs a single non-blocking probe against the backing store.
+2. When contended, `lockResult.IsFailure` is `true` with `DistributedLockErrors.LockAlreadyHeld`, avoiding stack unwinding and zero heap allocation on error paths.
+3. `await using (lockResult.Value)` guarantees deterministic `DisposeAsync()` release when the critical section completes or throws.
+
+### Best Practices
+- Use granular keys (for example `jobs:cleanup:tenant-42`) rather than a global lock whenever work can be partitioned safely across tenants.
+- Keep critical sections short; move read-only pre-computation outside the `await using` scope.
+
+### Common Pitfalls
+- Calling `AcquireAsync(lockKey)` in a periodic timer causes queued replicas to execute redundantly one after another instead of skipping contested cycles.
+- Ignoring `lockResult.IsFailure` and accessing `lockResult.Value` directly violates `Result<T>` safety invariants.
+
+---
+
+## Recipe 2: Bounded Wait Acquisition with Jittered Exponential Backoff
+
+### Problem
+High-throughput HTTP endpoints (such as checkout or invoice issuance) occasionally collide on the same resource for 20–100 ms. Rejecting immediately degrades user experience, while fixed-interval polling causes thundering herd database saturation.
+
+### Solution
+Use `IDistributedLockProvider.TryAcquireAsync(string, TimeSpan, CancellationToken)` paired with provider jitter options (`BackoffJitter = true` or `PostgresLockOptions.JitterRatio = 0.25`) so contenders wait up to a bounded deadline with randomized exponential backoff.
+
+### Complete Code
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.DistributedLock.Abstractions;
+using EricksonLopez.Result;
+
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public sealed class InvoiceIssuanceService(IDistributedLockProvider lockProvider)
+{
+    public async Task<Result<string>> IssueInvoiceAsync(string accountId, CancellationToken cancellationToken)
+    {
+        var lockKey = $"invoices:issue:{accountId}";
+        var result = await lockProvider.TryAcquireAsync(lockKey, TimeSpan.FromSeconds(3), cancellationToken);
+
         if (result.IsFailure)
         {
-            throw new InvalidOperationException($"Could not acquire lock for {resourceKey}: {result.Error.Code}");
+            return Result<string>.Failure(result.Error);
         }
 
         await using (result.Value)
         {
-            return await next();
+            await Task.Delay(25, cancellationToken);
+            return Result<string>.Success($"INV-{accountId}");
         }
     }
-
-    private static string ResolveKey(string pattern, TRequest request) =>
-        pattern.Replace("{OrderId}", (request as ProcessOrderCommand)?.OrderId.ToString() ?? "default");
 }
 ```
 
----
+### Explanation
+1. `TryAcquireAsync(lockKey, timeout, cancellationToken)` enters an exponential polling loop (or native bounded engine wait on SQL Server/MySQL/Oracle) capped by `timeout`.
+2. When the deadline expires without acquisition, `DistributedLockErrors.Timeout` is returned cleanly through `Result<string>.Failure`.
+3. Randomized jitter spreads retry wakeups across distinct millisecond intervals, preventing synchronized retry storms.
 
-### Recipe 10: Graceful Host Shutdown & CancellationToken Propagation
+### Best Practices
+- Bound `timeout` strictly below the upstream HTTP request timeout so callers fail fast with `408 Request Timeout` or `409 Conflict` instead of exhausting thread pools.
+- Enable `BackoffJitter = true` (default) in production configurations.
 
-#### Problem
-When a Kubernetes pod receives `SIGTERM`, active lock acquisition loops must terminate immediately, and held locks must be cleanly freed before container shutdown.
-
-#### Solution: Pass `IHostApplicationLifetime.ApplicationStopping` to all lock calls
-```csharp
-using System.Threading;
-using System.Threading.Tasks;
-using EricksonLopez.DistributedLock.Abstractions;
-using Microsoft.Extensions.Hosting;
-
-public sealed class CleanWorker : BackgroundService
-{
-    private readonly IDistributedLockProvider _lockProvider;
-
-    public CleanWorker(IDistributedLockProvider lockProvider)
-    {
-        _lockProvider = lockProvider;
-    }
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            var result = await _lockProvider.TryAcquireAsync("cron:hourly-reconciliation", stoppingToken);
-            if (result.IsFailure)
-            {
-                if (result.Error == DistributedLockErrors.Canceled)
-                {
-                    // Host shutdown requested during acquisition — exit cleanly
-                    break;
-                }
-
-                await Task.Delay(5000, stoppingToken);
-                continue;
-            }
-
-            await using (result.Value)
-            {
-                await ExecuteHourlyWorkAsync(stoppingToken);
-            }
-        }
-    }
-
-    private Task ExecuteHourlyWorkAsync(CancellationToken ct) => Task.CompletedTask;
-}
-```
+### Common Pitfalls
+- Passing `Timeout.InfiniteTimeSpan` to HTTP request handlers can hang request threads indefinitely during downstream lock contention.
+- Passing negative `TimeSpan` values other than `Timeout.InfiniteTimeSpan` triggers `ArgumentOutOfRangeException` from `DistributedLockExtensions.ValidateTimeout`.
 
 ---
 
-### Recipe 11: Blocking Acquire Overloads
+## Recipe 3: Declarative Scoped Execution with Automatic Token Linking
 
-#### Problem
-You need the acquisition to wait indefinitely (or up to a maximum time) until the lock becomes available — unlike `TryAcquireAsync`, which returns immediately on contention. You also need the `IDistributedLockHandle` variant to access `HandleLostToken` and `FencingToken` in long-running workers.
+### Problem
+Manually creating `CancellationTokenSource.CreateLinkedTokenSource(ct, handle.HandleLostToken)` and `await using` scopes around every critical section introduces boilerplate and risks omitting socket-loss cancellation linking.
 
-#### Solution: `AcquireAsync` / `AcquireHandleAsync` / `ExecuteWithLockAsync(timeout, action)`
+### Solution
+Use `DistributedLockExtensions.ExecuteWithLockAsync<T>` to acquire `IDistributedLockHandle`, link the caller `CancellationToken` with `handle.HandleLostToken`, execute the delegate, and dispose the handle deterministically in one atomic helper.
 
+### Complete Code
 ```csharp
 using System;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
+using EricksonLopez.Result;
 
-// 1. AcquireAsync(string, CancellationToken) — blocks indefinitely until acquired
-var acquireResult = await provider.AcquireAsync("jobs:monthly-report:run", ct);
-if (acquireResult.IsSuccess)
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public sealed record InventoryAllocation(string Sku, int Quantity);
+
+public sealed class StockAllocationService(IDistributedLockProvider lockProvider)
 {
-    await using (acquireResult.Value)
+    public Task<Result<InventoryAllocation>> AllocateStockAsync(
+        string sku,
+        int quantity,
+        CancellationToken cancellationToken)
     {
-        await ExecuteMonthlyReportAsync(ct);
-    } // Lock released on exit
+        return lockProvider.ExecuteWithLockAsync(
+            $"inventory:sku:{sku}",
+            TimeSpan.FromSeconds(5),
+            async linkedToken =>
+            {
+                await Task.Delay(20, linkedToken);
+                return new InventoryAllocation(sku, quantity);
+            },
+            cancellationToken);
+    }
 }
-
-// 2. AcquireAsync(string, TimeSpan, CancellationToken) — blocks up to the timeout
-var timedResult = await provider.AcquireAsync("jobs:monthly-report:run", TimeSpan.FromSeconds(10), ct);
-if (timedResult.IsFailure && timedResult.Error == DistributedLockErrors.Timeout)
-{
-    // Another worker held the lock for longer than 10 seconds
-    return;
-}
-
-// 3. AcquireHandleAsync — returns IDistributedLockHandle with HandleLostToken
-var handleResult = await provider.AcquireHandleAsync("jobs:long-sync", ct);
-if (handleResult.IsSuccess)
-{
-    await using var handle = handleResult.Value;
-    // handle.HandleLostToken fires on TCP drop / failover
-    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, handle.HandleLostToken);
-    await DoLongRunningWorkAsync(linked.Token);
-}
-
-// 4. AcquireHandleAsync(string, TimeSpan, CancellationToken) — handle with bounded wait
-var timedHandleResult = await provider.AcquireHandleAsync("resource:exclusive", TimeSpan.FromSeconds(5), ct);
-
-// 5. ExecuteWithLockAsync(string, TimeSpan, Func<ct, Task>) — scope guard with bounded acquisition
-var scopeResult = await provider.ExecuteWithLockAsync(
-    "report:generate",
-    TimeSpan.FromSeconds(30),
-    async (linkedToken) =>
-    {
-        await GenerateReportAsync(linkedToken);
-    },
-    ct);
 ```
 
-#### Explanation
+### Explanation
+1. `ExecuteWithLockAsync<T>` invokes `TryAcquireHandleAsync` with the supplied `TimeSpan` timeout.
+2. Once acquired, it links `cancellationToken` and `handle.HandleLostToken`, passing the combined token into the delegate (`linkedToken`).
+3. If `HandleLostToken` fires mid-execution while `cancellationToken` is not canceled, `ExecuteWithLockAsync<T>` maps `OperationCanceledException` to `DistributedLockErrors.LockLost`.
 
-| Overload | Behaviour on Contention |
-|---|---|
-| `TryAcquireAsync(key)` | Returns immediately with `LockAlreadyHeld` |
-| `TryAcquireAsync(key, timeout)` | Retries with jitter until timeout, then `Timeout` |
-| `AcquireAsync(key, ct)` | Blocks indefinitely; only fails on cancellation |
-| `AcquireAsync(key, timeout, ct)` | Blocks up to timeout; returns `Timeout` on expiry |
-| `AcquireHandleAsync(key, ct)` | Same as `AcquireAsync` but returns `IDistributedLockHandle` |
-| `AcquireHandleAsync(key, timeout, ct)` | Bounded handle acquisition with expiry |
-| `ExecuteWithLockAsync(key, timeout, action)` | Scope guard that uses bounded acquisition internally |
+### Best Practices
+- Always forward the delegate's `linkedToken` parameter to all async database and I/O calls inside the critical section.
+- Prefer `ExecuteWithLockAsync` whenever your critical section fits cleanly inside a `Func<CancellationToken, Task>` or `Func<CancellationToken, Task<T>>`.
 
-#### Best Practices
-- Use `AcquireAsync` only when missing the lock means losing work (e.g., singleton scheduled jobs).
-- Always supply a `CancellationToken` to guarantee the call is bounded by host shutdown.
-- Prefer the `IDistributedLockHandle` variant when you need `HandleLostToken` for long-running workers.
-
-#### Common Errors
-- Calling `AcquireAsync` without a cancellation token in a high-contention system causes unbounded waits under deadlock conditions.
-- Confusing `Timeout` error (acquisition deadline exceeded) with `Canceled` (token was signalled externally).
+### Common Pitfalls
+- Capturing the outer `cancellationToken` inside the lambda instead of using the `linkedToken` argument bypasses `HandleLostToken` protection.
+- Executing slow external HTTP webhooks inside the lock delegate inflates hold duration and starves competing workers.
 
 ---
 
-### Recipe 12: Transaction Lock Blocking & DbTransaction Overloads
+## Recipe 4: Transaction-Bound Advisory Locking for PgBouncer & ACID Boundaries
 
-#### Problem
-When working with the `SqliteTransactionLockExtensions` (or equivalent dialect extension), you need to demonstrate: (a) the `DbTransaction` overload (strongly-typed subclass, not `IDbTransaction`), and (b) the blocking `AcquireInTransactionAsync` variant that retries until the transactional lock is available.
+### Problem
+When running PostgreSQL behind PgBouncer in `pool_mode = transaction`, session-level advisory locks (`pg_advisory_lock`) leak or become un-releasable because queries multiplex across different physical `backend_pid` sessions. Additionally, locks must release atomically with `COMMIT` or `ROLLBACK`.
 
-#### Solution: `SqliteTransactionLockExtensions` — all four overloads
+### Solution
+Use `PostgresTransactionLockExtensions.TryAcquireInTransactionAsync` or `PostgresAdvisoryTransactionLock.TryAcquireHandleAsync` on an active `IDbTransaction` / `DbTransaction` so `pg_try_advisory_xact_lock` binds strictly to the transaction lifecycle.
 
+### Complete Code
 ```csharp
-using System.Data;
+using System;
 using System.Data.Common;
+using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
-using EricksonLopez.DistributedLock.Sqlite;
-using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Logging.Abstractions;
+using EricksonLopez.DistributedLock.PostgreSql;
+using EricksonLopez.Result;
+using Microsoft.Extensions.Logging;
 
-// ── Overload 1: TryAcquireInTransactionAsync(IDbTransaction) ────────────────
-await using var conn1 = new SqliteConnection("Data Source=myapp.db;");
-await conn1.OpenAsync();
-await using var tx1 = await conn1.BeginTransactionAsync();
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
 
-var tryResult = await ((IDbTransaction)tx1).TryAcquireInTransactionAsync(
-    "ledger:close:day", NullLogger.Instance);
-if (tryResult.IsSuccess)
+public sealed class TransactionalSettlementService(ILogger<TransactionalSettlementService> logger)
 {
-    await using (tryResult.Value)
+    public async Task<Result<bool>> SettleBatchAsync(
+        DbConnection connection,
+        string batchId,
+        CancellationToken cancellationToken)
     {
-        await ExecuteLedgerCloseAsync();
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        var resourceKey = $"settlement:batch:{batchId}";
+        var lockResult = await PostgresAdvisoryTransactionLock.TryAcquireHandleAsync(
+            transaction,
+            resourceKey,
+            logger,
+            cancellationToken);
+
+        if (lockResult.IsFailure)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return Result<bool>.Failure(lockResult.Error);
+        }
+
+        await using (lockResult.Value)
+        {
+            await Task.Delay(20, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return Result<bool>.Success(true);
+        }
     }
-    await tx1.CommitAsync(); // Lock auto-released on commit
-}
-
-// ── Overload 2: TryAcquireInTransactionAsync(DbTransaction) ─────────────────
-// Strongly-typed variant — resolved at compile time via static type
-await using var conn2 = new SqliteConnection("Data Source=myapp.db;");
-await conn2.OpenAsync();
-await using var tx2 = (DbTransaction)(await conn2.BeginTransactionAsync());
-
-var tryDbResult = await tx2.TryAcquireInTransactionAsync(
-    "ledger:close:day-2", NullLogger.Instance);
-if (tryDbResult.IsSuccess)
-{
-    await using (tryDbResult.Value)
-    {
-        // Access FencingToken and ResourceId through the handle
-        Console.WriteLine($"FencingToken: {tryDbResult.Value.FencingToken}");
-    }
-    await tx2.CommitAsync();
-}
-
-// ── Overload 3: AcquireInTransactionAsync(IDbTransaction) ───────────────────
-// Blocking: retries internally until the transactional lock is acquired
-await using var conn3 = new SqliteConnection("Data Source=myapp.db;");
-await conn3.OpenAsync();
-await using var tx3 = await conn3.BeginTransactionAsync();
-
-var acquireResult = await ((IDbTransaction)tx3).AcquireInTransactionAsync(
-    "ledger:close:day-3", NullLogger.Instance);
-if (acquireResult.IsSuccess)
-{
-    await using (acquireResult.Value)
-    {
-        await ExecuteAtomicPostingsAsync();
-    }
-    await tx3.CommitAsync();
-}
-
-// ── Overload 4: AcquireInTransactionAsync(DbTransaction) ────────────────────
-await using var conn4 = new SqliteConnection("Data Source=myapp.db;");
-await conn4.OpenAsync();
-await using var tx4 = (DbTransaction)(await conn4.BeginTransactionAsync());
-
-var acquireDbResult = await tx4.AcquireInTransactionAsync(
-    "ledger:close:day-4", NullLogger.Instance);
-if (acquireDbResult.IsSuccess)
-{
-    await using (acquireDbResult.Value)
-    {
-        await ExecuteAtomicPostingsAsync();
-    }
-    await tx4.CommitAsync();
 }
 ```
 
-#### Explanation
+### Explanation
+1. `PostgresAdvisoryTransactionLock.TryAcquireHandleAsync` hashes `resourceKey` via `ComputeLockKey` (matching `PostgresDistributedLockProvider.GenerateLockId` bit-for-bit) and executes `pg_try_advisory_xact_lock(@LockId)`.
+2. If contended, `DistributedLockErrors.LockAlreadyHeld` is returned and the transaction rolls back cleanly.
+3. Upon `CommitAsync` or `RollbackAsync`, PostgreSQL releases the transaction advisory lock automatically; `NoOpAsyncDisposable.DisposeAsync()` completes with zero allocations.
 
-| Overload | Type parameter | Blocking |
-|---|---|:---:|
-| `TryAcquireInTransactionAsync(IDbTransaction, key, logger)` | Interface — broadest compatibility | ❌ |
-| `TryAcquireInTransactionAsync(DbTransaction, key, logger)` | Concrete subclass — compile-time resolution | ❌ |
-| `AcquireInTransactionAsync(IDbTransaction, key, logger)` | Interface | ✅ |
-| `AcquireInTransactionAsync(DbTransaction, key, logger)` | Concrete subclass | ✅ |
+### Best Practices
+- Always begin an explicit `DbTransaction` before calling `TryAcquireInTransactionAsync`; autocommit mode throws `InvalidOperationException`.
+- On MySQL and MariaDB, always wrap `MySqlTransactionLockExtensions` / `MariaDbTransactionLockExtensions` handles in `await using` because `GET_LOCK` is session-scoped in the server and requires explicit `RELEASE_LOCK`.
 
-#### Best Practices
-- Prefer `DbTransaction` overloads when you already hold a strongly typed reference (e.g., from `BeginTransactionAsync()`).
-- Use `AcquireInTransactionAsync` when the lock must be obtained before proceeding (e.g., exclusive ledger operations). Use `TryAcquireInTransactionAsync` when you can gracefully skip the critical section.
-- Transactional locks automatically release when the transaction commits or rolls back — no explicit `DisposeAsync` on the lock is required beyond the `await using` scope.
+### Common Pitfalls
+- Passing a null or closed `IDbTransaction.Connection` raises `InvalidOperationException`.
+- Using `PostgresAdvisoryTransactionLock.TryAcquireAsync` (`Result<bool>`) without checking `result.IsSuccess && result.Value` allows unguarded execution because contention returns `Result.Success(false)`.
 
-#### Common Errors
-- Calling `AcquireInTransactionAsync` without a timeout while another long transaction holds the same lock key causes unbounded waits; ensure all transactions have a command timeout configured.
-- Using `IDbTransaction` when the concrete type is `DbTransaction` can prevent the correct extension method overload from being resolved.
+---
+
+## Recipe 5: Proactive Lock Loss Detection in Long-Running Background Workers
+
+### Problem
+If a worker holds a session-level or lease-backed distributed lock and experiences a silent TCP socket drop or lease expiration, continuing to mutate external state causes split-brain corruption because another node can now acquire the lock.
+
+### Solution
+Acquire an `IDistributedLockHandle` via `TryAcquireHandleAsync`, link the worker's `CancellationToken` with `handle.HandleLostToken`, and abort processing immediately when `HandleLostToken` is signaled.
+
+### Complete Code
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.DistributedLock.Abstractions;
+using EricksonLopez.Result;
+using Microsoft.Extensions.Logging;
+
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public sealed class ResilientBatchWorker(
+    IDistributedLockProvider lockProvider,
+    ILogger<ResilientBatchWorker> logger)
+{
+    public async Task<Result<bool>> ProcessPayrollBatchAsync(string periodId, CancellationToken stoppingToken)
+    {
+        var handleResult = await lockProvider.TryAcquireHandleAsync($"payroll:batch:{periodId}", stoppingToken);
+        if (handleResult.IsFailure)
+        {
+            return Result<bool>.Failure(handleResult.Error);
+        }
+
+        await using var handle = handleResult.Value;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, handle.HandleLostToken);
+
+        try
+        {
+            for (var chunk = 0; chunk < 10; chunk++)
+            {
+                linkedCts.Token.ThrowIfCancellationRequested();
+                await Task.Delay(25, linkedCts.Token);
+            }
+
+            return Result<bool>.Success(true);
+        }
+        catch (OperationCanceledException) when (handle.HandleLostToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+        {
+            logger.LogWarning("Aborted payroll batch '{PeriodId}' due to lock ownership loss.", periodId);
+            return Result<bool>.Failure(DistributedLockErrors.LockLost);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return Result<bool>.Failure(DistributedLockErrors.Canceled);
+        }
+    }
+}
+```
+
+### Explanation
+1. Keepalive loops (`PeriodicTimer`) inside `PostgresAdvisoryLockHandle`, `SqlServerDistributedLockHandle`, `MySqlDistributedLockHandle`, `MariaDbDistributedLockHandle`, `OracleDistributedLockHandle`, `SqliteDistributedLockHandle`, and `RedisDistributedLockHandle` detect connection drops or failed lease renewals and invoke `SafeCancelHandleLost()`.
+2. `linkedCts.Token` cancels immediately when either `stoppingToken` or `handle.HandleLostToken` triggers.
+3. Inspecting `handle.HandleLostToken` after `DisposeAsync()` never throws `ObjectDisposedException`.
+
+### Best Practices
+- Configure `KeepaliveCadence` strictly lower than `LockTtl` (SQLite) or `DefaultExpiry` (Redis) so renewals complete before lease expiry.
+- Check `handle.HandleLostToken.IsCancellationRequested` before committing final side effects.
+
+### Common Pitfalls
+- Disabling keepalive (`KeepaliveCadence = null` or `TimeSpan.Zero`) prevents socket-drop detection during long-running jobs.
+- Swallowing `OperationCanceledException` inside loops defeats cooperative cancellation.
+
+---
+
+## Recipe 6: Monotonic Fencing Token Validation Against Stale Writers
+
+### Problem
+Even with keepalive heartbeats, a Stop-The-World GC pause or VM freeze exceeding a lease TTL can freeze a worker mid-write. When it resumes, its lock has expired and a second worker holds a newer lock, risking out-of-order writes.
+
+### Solution
+Inspect `IDistributedLockHandle.FencingToken` (emitted monotonically by `SqliteDistributedLockProvider` and `SqliteTransactionLockExtensions`) and pass it to storage write predicates (`WHERE last_fencing_token < @FencingToken`) so stale writers are rejected atomically.
+
+### Complete Code
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.DistributedLock.Abstractions;
+using EricksonLopez.Result;
+
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public interface IFencedAccountStore
+{
+    Task<bool> TryCommitBalanceAsync(string accountId, decimal newBalance, long fencingToken, CancellationToken ct);
+}
+
+public sealed class FencedLedgerUpdater(
+    IDistributedLockProvider lockProvider,
+    IFencedAccountStore store)
+{
+    public async Task<Result<bool>> UpdateBalanceAsync(
+        string accountId,
+        decimal newBalance,
+        CancellationToken cancellationToken)
+    {
+        var result = await lockProvider.TryAcquireHandleAsync($"ledger:account:{accountId}", TimeSpan.FromSeconds(2), cancellationToken);
+        if (result.IsFailure)
+        {
+            return Result<bool>.Failure(result.Error);
+        }
+
+        await using var handle = result.Value;
+        if (handle.FencingToken is not { } token)
+        {
+            return Result<bool>.Failure(Error.Failure("FencingToken.Unsupported", "Configured provider does not emit monotonic fencing tokens."));
+        }
+
+        var committed = await store.TryCommitBalanceAsync(accountId, newBalance, token, cancellationToken);
+        return committed
+            ? Result<bool>.Success(true)
+            : Result<bool>.Failure(DistributedLockErrors.LockLost);
+    }
+}
+```
+
+### Explanation
+1. `SqliteDistributedLockProvider` allocates a strictly increasing `long` token from `__distributed_lock_sequence` inside `BEGIN IMMEDIATE`.
+2. Downstream storage atomically checks `fencingToken > currentHighestToken` during the `UPDATE` statement.
+3. Any zombie process waking from a GC pause carries an older `FencingToken` and gets 0 rows affected.
+
+### Best Practices
+- Only rely on `handle.FencingToken` with providers that emit native monotonic sequences (`Sqlite`), or source a sequence from your primary ACID database when using advisory locks (`PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, `Oracle`) or `Redis`.
+- Never substitute wall-clock timestamps (`DateTimeOffset.UtcNow`) for fencing tokens because clock skew breaks monotonicity.
+
+### Common Pitfalls
+- Assuming `handle.FencingToken` is non-null across all providers causes `InvalidOperationException` on advisory-lock RDBMS engines where `FencingToken` is `null`.
+
+---
+
+## Recipe 7: Bounded-Cardinality OpenTelemetry Metrics Instrumentation
+
+### Problem
+Monitoring lock contention, wait latency, hold duration, and lost locks in Prometheus or OpenTelemetry collectors can cause OOM cardinality explosions if dynamic per-entity `resource_id` strings are attached to every metric measurement by default.
+
+### Solution
+Subscribe to the `"EricksonLopez.DistributedLock"` meter (`DistributedLockMetrics.MeterName`), keeping `DistributedLockMetrics.IncludeHighCardinalityTags` at its `false` default in production (`O(1)` dimensions: `provider`, `lock_type`, `status`) and enabling it only in controlled diagnostic sessions.
+
+### Complete Code
+```csharp
+using System;
+using System.Diagnostics.Metrics;
+using EricksonLopez.DistributedLock.Abstractions;
+
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public static class LockTelemetryHarness
+{
+    public static MeterListener CreateMetricsListener(Action<string, object?> onMeasurement)
+    {
+        var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (instrument.Meter.Name == DistributedLockMetrics.MeterName)
+                {
+                    meterListener.EnableMeasurementEvents(instrument);
+                }
+            }
+        };
+
+        listener.SetMeasurementEventCallback<long>((instrument, measurement, tags, _) =>
+            onMeasurement(instrument.Name, measurement));
+
+        listener.SetMeasurementEventCallback<double>((instrument, measurement, tags, _) =>
+            onMeasurement(instrument.Name, measurement));
+
+        listener.Start();
+        return listener;
+    }
+
+    public static void EmitBoundedSample()
+    {
+        DistributedLockMetrics.IncludeHighCardinalityTags = false;
+        DistributedLockMetrics.RecordAcquisition("orders:42", DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, "postgresql");
+        DistributedLockMetrics.RecordWaitDuration("orders:42", DistributedLockMetrics.LockTypeSession, DistributedLockMetrics.StatusAcquired, 4.2, "postgresql");
+        DistributedLockMetrics.RecordHoldDuration("orders:42", DistributedLockMetrics.LockTypeSession, 18.5, "postgresql");
+    }
+}
+```
+
+### Explanation
+1. `DistributedLockMetrics` registers four instruments on `Meter("EricksonLopez.DistributedLock", "1.0.0")`: `distributed_lock.acquisitions`, `distributed_lock.wait_duration`, `distributed_lock.hold_duration`, and `distributed_lock.lost`.
+2. With `IncludeHighCardinalityTags == false`, tags are strictly bounded to `provider`, `lock_type`, and `status`.
+3. Setting `IncludeHighCardinalityTags = true` attaches `resource_id` and `lock_id` for temporary local troubleshooting.
+
+### Best Practices
+- Use the canonical constants on `DistributedLockMetrics` (`LockTypeSession`, `LockTypeAmbient`, `LockTypeTransaction`, `StatusAcquired`, `StatusAlreadyHeld`, `StatusTimeout`, `StatusCanceled`, `StatusDeadlockVictim`, `StatusError`) when filtering metrics or emitting custom provider telemetry.
+- Alert on increases in `distributed_lock.lost` to detect unstable DB network links or undersized `LockTtl` values.
+
+### Common Pitfalls
+- Leaving `DistributedLockMetrics.IncludeHighCardinalityTags = true` in high-throughput production clusters with millions of unique `resource_id` keys exhausts Prometheus/OTLP time-series memory.
+
+---
+
+## Recipe 8: Multi-Database Dialect Switching Behind `IDistributedLockProvider`
+
+### Problem
+Enterprise deployments often use SQLite for single-node local development or integration tests and PostgreSQL, SQL Server, MySQL, MariaDB, Oracle, or Redis in production environments without changing domain or application services.
+
+### Solution
+Depend exclusively on `IDistributedLockProvider` in Application services and register the environment-specific provider via `Add*DistributedLock(...)` at the Composition Root.
+
+### Complete Code
+```csharp
+using System;
+using System.Data.Common;
+using EricksonLopez.DistributedLock.Abstractions;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public static class LockCompositionExtensions
+{
+    public static IServiceCollection AddConfiguredLockProvider(
+        this IServiceCollection services,
+        string engine,
+        string connectionString)
+    {
+        return engine.ToLowerInvariant() switch
+        {
+            "postgresql" => services.AddPostgresDistributedLock(
+                _ => (DbConnection)new SqliteConnection(connectionString), // Replace with NpgsqlConnection in production
+                o => o.CommandTimeoutSeconds = 15),
+            "sqlserver" => services.AddSqlServerDistributedLock(
+                connectionString,
+                o => o.NormalizeCase = true),
+            "mysql" => services.AddMySqlDistributedLock(
+                connectionString,
+                o => o.ScopeToDatabase = true),
+            "mariadb" => services.AddMariaDbDistributedLock(
+                connectionString,
+                o => o.ScopeToDatabase = true),
+            "oracle" => services.AddOracleDistributedLock(
+                connectionString,
+                o => o.CommandTimeoutSeconds = 30),
+            _ => services.AddSqliteDistributedLock(
+                connectionString,
+                o => o.LockTtl = TimeSpan.FromSeconds(60))
+        };
+    }
+}
+```
+
+### Explanation
+1. Every dialect extension method validates `*LockOptions` eagerly via `.Validate()` during startup.
+2. Application services inject `IDistributedLockProvider` and remain 100% decoupled from concrete driver packages (`Abstractions` only).
+3. Switching dialects requires changes only in the Composition Root.
+
+### Best Practices
+- Supply a `Func<IServiceProvider, DbConnection>` or `Func<DbConnection>` producing a fresh dedicated connection per session lock rather than sharing an EF Core request `DbConnection`.
+- Enable `SqlServerLockOptions.NormalizeCase = true` on case-insensitive SQL Server collations and `ScopeToDatabase = true` on shared MySQL/MariaDB servers.
+
+### Common Pitfalls
+- Mixing `PostgresDistributedLockProvider` session locks with a shared connection factory that returns a singleton `DbConnection` causes cross-lock interference and premature unlocks.
+
+---
+
+## Recipe 9: Declarative Command Locking with `[DistributedLock]` & AOT-Safe Dispatch
+
+### Problem
+Decorating CQRS commands with `[DistributedLock("payouts:{PayoutId}")]` improves readability, but scanning properties via `System.Reflection` at runtime breaks Native AOT trimming (`IL2075`/`IL2090`) and allocates on every command dispatch.
+
+### Solution
+Pair `[DistributedLock]` metadata with an explicit static interface (`ILockableCommand`) so pipeline behaviors resolve resource keys without runtime reflection while honoring `TimeoutSeconds` and `Blocking` semantics.
+
+### Complete Code
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.DistributedLock.Abstractions;
+using EricksonLopez.Result;
+
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public interface ILockableCommand
+{
+    string ResolveLockKey();
+    int TimeoutSeconds { get; }
+    bool Blocking { get; }
+}
+
+[DistributedLock("payouts:{PayoutId}", TimeoutSeconds = 5, Blocking = true)]
+public sealed record ProcessPayoutCommand(string PayoutId, decimal Amount) : ILockableCommand
+{
+    public string ResolveLockKey() => $"payouts:{PayoutId}";
+    public int TimeoutSeconds => 5;
+    public bool Blocking => true;
+}
+
+public sealed class AotCommandLockDispatcher(IDistributedLockProvider lockProvider)
+{
+    public async Task<Result<bool>> ExecuteAsync<TCommand>(
+        TCommand command,
+        Func<TCommand, CancellationToken, Task> handler,
+        CancellationToken cancellationToken)
+        where TCommand : ILockableCommand
+    {
+        var key = command.ResolveLockKey();
+        var timeout = TimeSpan.FromSeconds(command.TimeoutSeconds);
+
+        return await lockProvider.ExecuteWithLockAsync(
+            key,
+            timeout,
+            ct => handler(command, ct),
+            cancellationToken);
+    }
+}
+```
+
+### Explanation
+1. `[DistributedLock("payouts:{PayoutId}", TimeoutSeconds = 5, Blocking = true)]` documents the exclusion policy on the command type and validates non-empty pattern + non-negative `TimeoutSeconds`.
+2. `ILockableCommand.ResolveLockKey()` resolves the interpolated resource key statically with zero reflection and full Native AOT safety.
+3. `ExecuteWithLockAsync` enforces the timeout, links `HandleLostToken`, and disposes the handle cleanly.
+
+### Best Practices
+- Prefer static interfaces or compile-time source generation over `PropertyInfo.GetValue` reflection in Native AOT services.
+- Keep `TimeoutSeconds >= 0`; setting a negative value throws `ArgumentOutOfRangeException`.
+
+### Common Pitfalls
+- Applying `[DistributedLock]` alone without a pipeline behavior or dispatcher has no runtime effect because `DistributedLockAttribute` is a pure metadata contract.
+
+---
+
+## Recipe 10: Graceful Cancellation & Host Shutdown Handling (`SIGTERM`)
+
+### Problem
+When a containerized .NET service receives `SIGTERM` during rolling deployments, workers blocked waiting for a lock must abort promptly instead of delaying shutdown until the container grace period expires and triggers `SIGKILL`.
+
+### Solution
+Propagate the host's `stoppingToken` (`CancellationToken`) to all `TryAcquireAsync` / `AcquireAsync` / `ExecuteWithLockAsync` calls and match `DistributedLockErrors.Canceled` explicitly.
+
+### Complete Code
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.DistributedLock.Abstractions;
+using EricksonLopez.Result;
+using Microsoft.Extensions.Logging;
+
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public sealed class ShutdownAwareWorker(
+    IDistributedLockProvider lockProvider,
+    ILogger<ShutdownAwareWorker> logger)
+{
+    public async Task<Result<bool>> RunWithShutdownAsync(string jobKey, CancellationToken stoppingToken)
+    {
+        var result = await lockProvider.TryAcquireAsync(jobKey, TimeSpan.FromSeconds(30), stoppingToken);
+        if (result.IsFailure)
+        {
+            if (result.Error == DistributedLockErrors.Canceled)
+            {
+                logger.LogInformation("Lock wait for '{JobKey}' aborted gracefully on shutdown.", jobKey);
+            }
+
+            return Result<bool>.Failure(result.Error);
+        }
+
+        await using (result.Value)
+        {
+            await Task.Delay(25, stoppingToken);
+            return Result<bool>.Success(true);
+        }
+    }
+}
+```
+
+### Explanation
+1. When `stoppingToken` cancels while waiting in polling backoff or database blocking wait, providers catch `OperationCanceledException` (when `stoppingToken.IsCancellationRequested`) and return `DistributedLockErrors.Canceled`.
+2. Any partially acquired connection during cancellation is disposed immediately in `finally` blocks without leaking pooled connections.
+
+### Best Practices
+- Always pass the request or host `CancellationToken` to every lock acquisition overload; never hardcode `CancellationToken.None` in `TryAcquireAsync` calls.
+
+### Common Pitfalls
+- Omitting `cancellationToken` leaves `AcquireAsync(resourceId)` waiting indefinitely on contended locks during container shutdown.
+
+---
+
+## Recipe 11: Blocking Acquisition Overloads (`AcquireAsync` & `AcquireHandleAsync`)
+
+### Problem
+Batch coordinators sometimes require strict sequential serialization where waiting callers must block until the lock becomes available (or until a bounded ceiling expires) using native database wait queues where supported.
+
+### Solution
+Use `AcquireAsync(resourceId, ct)` / `AcquireHandleAsync(resourceId, ct)` for unbounded waits or `AcquireAsync(resourceId, timeout, ct)` / `AcquireHandleAsync(resourceId, timeout, ct)` for bounded blocking waits.
+
+### Complete Code
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.DistributedLock.Abstractions;
+using EricksonLopez.Result;
+
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public sealed class SequentialBatchCoordinator(IDistributedLockProvider lockProvider)
+{
+    public async Task<Result<long>> RunBlockingAsync(string batchKey, CancellationToken cancellationToken)
+    {
+        var handleResult = await lockProvider.AcquireHandleAsync(
+            batchKey,
+            TimeSpan.FromSeconds(10),
+            cancellationToken);
+
+        if (handleResult.IsFailure)
+        {
+            return Result<long>.Failure(handleResult.Error);
+        }
+
+        await using var handle = handleResult.Value;
+        await Task.Delay(20, cancellationToken);
+        return Result<long>.Success(handle.LockId);
+    }
+}
+```
+
+### Explanation
+1. `PostgreSql`, `SqlServer`, `MySql`, `MariaDb`, and `Oracle` override `AcquireAsync` / `AcquireHandleAsync` to use native blocking primitives (`pg_advisory_lock`, `sp_getapplock @LockTimeout = -1`, `GET_LOCK`, `DBMS_LOCK.REQUEST`) or chunked server waits.
+2. `Sqlite` and `Redis` implement `AcquireHandleAsync` via jittered exponential polling up to `Timeout.InfiniteTimeSpan` or the specified `timeout`.
+
+### Best Practices
+- Prefer the bounded `(string, TimeSpan, CancellationToken)` overloads in web/API paths and reserve unbounded `AcquireHandleAsync(resourceId, ct)` for dedicated background workers with active `stoppingToken`.
+
+### Common Pitfalls
+- Calling unbounded `AcquireAsync(resourceId)` inside a PostgreSQL transaction without a `statement_timeout` or `CancellationToken` can stall the database connection until a deadlock or manual termination occurs.
+
+---
+
+## Recipe 12: Deadlock-Free Multi-Resource Acquisition (`AcquireAllAsync`)
+
+### Problem
+When transferring funds between Account A and Account B, Worker 1 locking `A` then `B` while Worker 2 locks `B` then `A` creates a distributed circular wait deadlock (Coffman Condition 4).
+
+### Solution
+Use `DistributedLockExtensions.AcquireAllAsync(IDistributedLockProvider, IEnumerable<string>, TimeSpan, CancellationToken)` which deduplicates, sorts keys lexicographically (`StringComparer.Ordinal`), enforces a shared `Stopwatch` budget, and wraps all locks in a `CompositeDistributedLockHandle` with LIFO rollback on partial failure.
+
+### Complete Code
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using EricksonLopez.DistributedLock.Abstractions;
+using EricksonLopez.Result;
+
+namespace EricksonLopez.Cookbooks.DistributedLockPatterns;
+
+public sealed class MultiAccountTransferService(IDistributedLockProvider lockProvider)
+{
+    public async Task<Result<string>> TransferAsync(
+        string fromAccountId,
+        string toAccountId,
+        CancellationToken cancellationToken)
+    {
+        var resources = new[]
+        {
+            $"accounts:transfer:{fromAccountId}",
+            $"accounts:transfer:{toAccountId}"
+        };
+
+        Result<IDistributedLockHandle> compositeResult = await lockProvider.AcquireAllAsync(
+            resources,
+            TimeSpan.FromSeconds(5),
+            cancellationToken);
+
+        if (compositeResult.IsFailure)
+        {
+            return Result<string>.Failure(compositeResult.Error);
+        }
+
+        await using IDistributedLockHandle compositeHandle = compositeResult.Value;
+        await Task.Delay(15, cancellationToken);
+        return Result<string>.Success(compositeHandle.ResourceId);
+    }
+}
+```
+
+### Explanation
+1. `AcquireAllAsync` normalizes and sorts `resources` using `StringComparer.Ordinal`, guaranteeing every node acquires `ACC-100` before `ACC-200` regardless of caller parameter order.
+2. If acquiring the second lock fails or exceeds the shared `Stopwatch` budget, previously acquired handles are disposed in reverse (LIFO) order before returning `Result.Failure`.
+3. Disposing `CompositeDistributedLockHandle` releases all child handles in reverse order and links all child `HandleLostToken` instances.
+
+### Best Practices
+- On MariaDB, always register `MariaDbDistributedLockProvider` with a `Func<DbConnection>` factory when calling `AcquireAllAsync`, because MariaDB allows only one active user lock per physical session.
+
+### Common Pitfalls
+- Acquiring multiple locks manually in arbitrary caller order reintroduces distributed deadlocks (`DistributedLockErrors.DeadlockVictim`).
+- Passing an empty collection or whitespace resource IDs to `AcquireAllAsync` throws `ArgumentException`.

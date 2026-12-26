@@ -11,7 +11,7 @@ Accepted
 
 ---
 
-[← Previous: ADR-001](adr-001-distributed-lock-abstraction.md) | [Index](README.md) | [Next: ADR-003 →](adr-003-session-lock-keepalive-and-handle-lost-token.md)
+[← Previous: ADR-001](adr-001-distributed-lock-abstraction.md) | [Index](readme.md) | [Next: ADR-003 →](adr-003-session-lock-keepalive-and-handle-lost-token.md)
 
 ---
 
@@ -65,4 +65,4 @@ The registration binds `IDistributedLockProvider` as `Singleton`, resolving `ILo
 
 ---
 
-[← Previous: ADR-001](adr-001-distributed-lock-abstraction.md) | [Index](README.md) | [Next: ADR-003 →](adr-003-session-lock-keepalive-and-handle-lost-token.md)
+[← Previous: ADR-001](adr-001-distributed-lock-abstraction.md) | [Index](readme.md) | [Next: ADR-003 →](adr-003-session-lock-keepalive-and-handle-lost-token.md)

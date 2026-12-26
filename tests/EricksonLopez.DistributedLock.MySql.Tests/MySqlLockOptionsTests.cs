@@ -9,30 +9,33 @@ namespace EricksonLopez.DistributedLock.MySql.Tests;
 public sealed class MySqlLockOptionsTests
 {
     [Fact]
-    public void MySqlLockOptions_HasSensibleDefaults()
+    public void MySqlLockOptions_DefaultScenario_HasSensibleDefaults()
     {
         var options = new MySqlLockOptions();
 
         options.CommandTimeoutSeconds.Should().Be(30);
         options.KeepaliveCadence.Should().Be(TimeSpan.FromSeconds(10));
-        options.RetryInterval.Should().Be(TimeSpan.FromMilliseconds(50));
-        options.BackoffJitter.Should().BeTrue();
+        options.ScopeToDatabase.Should().BeFalse();
+        options.DatabaseScope.Should().BeNull();
+        options.MaxAcquisitionTimeoutSeconds.Should().Be(300);
     }
 
     [Fact]
-    public void MySqlLockOptions_CanBeCustomized()
+    public void MySqlLockOptions_DefaultScenario_CanBeCustomized()
     {
         var options = new MySqlLockOptions
         {
             CommandTimeoutSeconds = 45,
             KeepaliveCadence = TimeSpan.FromSeconds(25),
-            RetryInterval = TimeSpan.FromMilliseconds(100),
-            BackoffJitter = false
+            ScopeToDatabase = true,
+            DatabaseScope = "tenant_db",
+            MaxAcquisitionTimeoutSeconds = 60
         };
 
         options.CommandTimeoutSeconds.Should().Be(45);
         options.KeepaliveCadence.Should().Be(TimeSpan.FromSeconds(25));
-        options.RetryInterval.Should().Be(TimeSpan.FromMilliseconds(100));
-        options.BackoffJitter.Should().BeFalse();
+        options.ScopeToDatabase.Should().BeTrue();
+        options.DatabaseScope.Should().Be("tenant_db");
+        options.MaxAcquisitionTimeoutSeconds.Should().Be(60);
     }
 }

@@ -4,6 +4,7 @@
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <NoWarn>$(NoWarn);CA1859;CA1869;CA1861</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,16 +16,30 @@
     </PackageReference>
     <PackageReference Include="NSubstitute" />
     <PackageReference Include="FluentAssertions" />
+    <PackageReference Include="Testcontainers" />
+    <PackageReference Include="Testcontainers.MsSql" />
+    <PackageReference Include="Testcontainers.MySql" />
+    <PackageReference Include="Testcontainers.Oracle" />
     <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="Testcontainers.Redis" />
     <PackageReference Include="Npgsql" />
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+    <PackageReference Include="MySqlConnector" />
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="StackExchange.Redis" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EricksonLopez.DistributedLock.Abstractions\EricksonLopez.DistributedLock.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.DistributedLock.PostgreSql\EricksonLopez.DistributedLock.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.DistributedLock.SqlServer\EricksonLopez.DistributedLock.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.DistributedLock.MySql\EricksonLopez.DistributedLock.MySql.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.DistributedLock.MariaDb\EricksonLopez.DistributedLock.MariaDb.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.DistributedLock.Oracle\EricksonLopez.DistributedLock.Oracle.csproj" />
     <ProjectReference Include="..\..\src\EricksonLopez.DistributedLock.Sqlite\EricksonLopez.DistributedLock.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\EricksonLopez.DistributedLock.Redis\EricksonLopez.DistributedLock.Redis.csproj" />
   </ItemGroup>
 
 </Project>

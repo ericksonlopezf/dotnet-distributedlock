@@ -1,23 +1,24 @@
 // Copyright © Erickson Lopez. MIT License.
 using System;
-using System.Buffers;
-using System.Buffers.Binary;
 using System.Data;
 using System.Data.Common;
-using System.Security.Cryptography;
-using System.Text;
+using System.Diagnostics;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using EricksonLopez.DistributedLock.Abstractions;
 using Microsoft.Extensions.Logging;
+using Oracle.ManagedDataAccess.Client;
 
 namespace EricksonLopez.DistributedLock.Oracle;
 
 /// <summary>
-/// Represents an active Oracle Database lock handle managed via DBMS_LOCK that releases the lock upon disposal.
+/// Represents an active Oracle Database lock handle managed via <c>DBMS_LOCK</c> that releases the lock upon disposal.
 /// </summary>
 public sealed class OracleDistributedLockHandle : IDistributedLockHandle
 {
+    private const string ProviderTag = "oracle";
+
     private readonly DbConnection _connection;
     private readonly string _lockHandle;
     private readonly string _resourceId;
@@ -26,6 +27,7 @@ public sealed class OracleDistributedLockHandle : IDistributedLockHandle
     private readonly int _commandTimeoutSeconds;
     private readonly CancellationTokenSource _handleLostCts = new();
     private readonly CancellationTokenSource _disposalCts = new();
+    private readonly long _startTimestamp = Stopwatch.GetTimestamp();
     private readonly Task? _keepaliveTask;
     private int _isDisposed;
 
@@ -33,12 +35,13 @@ public sealed class OracleDistributedLockHandle : IDistributedLockHandle
     /// Initializes a new instance of the <see cref="OracleDistributedLockHandle"/> class with the specified connection and lock parameters.
     /// </summary>
     /// <param name="connection">The underlying database connection holding the DBMS_LOCK allocation.</param>
-    /// <param name="lockHandle">The unique handle string allocated by DBMS_LOCK.ALLOCATE_UNIQUE.</param>
+    /// <param name="lockHandle">The unique handle string allocated by <c>DBMS_LOCK.ALLOCATE_UNIQUE_AUTONOMOUS</c>.</param>
     /// <param name="resourceId">The logical resource identifier requested by the caller.</param>
     /// <param name="logger">The logger used for recording diagnostic and lifecycle events.</param>
     /// <param name="keepaliveCadence">The optional interval for heartbeat queries to detect dropped connections.</param>
     /// <param name="commandTimeoutSeconds">The command timeout in seconds for lock maintenance commands.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="lockHandle"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/></exception>
+    /// <exception cref="ArgumentNullException"><paramref name="connection"/>, <paramref name="lockHandle"/>, <paramref name="resourceId"/>, or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="commandTimeoutSeconds"/> is negative.</exception>
     public OracleDistributedLockHandle(
         DbConnection connection,
         string lockHandle,
@@ -51,26 +54,9 @@ public sealed class OracleDistributedLockHandle : IDistributedLockHandle
         _lockHandle = lockHandle ?? throw new ArgumentNullException(nameof(lockHandle));
         _resourceId = resourceId ?? throw new ArgumentNullException(nameof(resourceId));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        ArgumentOutOfRangeException.ThrowIfNegative(commandTimeoutSeconds);
         _commandTimeoutSeconds = commandTimeoutSeconds;
-
-        Span<byte> utf8Bytes = stackalloc byte[256];
-        byte[]? rented = null;
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(resourceId.Length);
-        Span<byte> buffer = maxBytes <= 256 ? utf8Bytes : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
-        try
-        {
-            int count = Encoding.UTF8.GetBytes(resourceId.AsSpan(), buffer);
-            Span<byte> hash = stackalloc byte[32];
-            SHA256.HashData(buffer[..count], hash);
-            _lockId = BinaryPrimitives.ReadInt64LittleEndian(hash);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
+        _lockId = DistributedLockExtensions.ComputeDeterministicLockId(resourceId);
 
         if (keepaliveCadence.HasValue && keepaliveCadence.Value > TimeSpan.Zero)
         {
@@ -94,16 +80,11 @@ public sealed class OracleDistributedLockHandle : IDistributedLockHandle
         {
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (Interlocked.CompareExchange(ref _isDisposed, 0, 0) != 0)
-                {
-                    break;
-                }
-
                 if (_connection.State != ConnectionState.Open)
                 {
                     _logger.LogWarning("Oracle lock connection is no longer open for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
                     SafeCancelHandleLost();
-                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                     break;
                 }
 
@@ -122,7 +103,7 @@ public sealed class OracleDistributedLockHandle : IDistributedLockHandle
                 {
                     _logger.LogWarning(ex, "Oracle lock keepalive failed for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
                     SafeCancelHandleLost();
-                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
+                    DistributedLockMetrics.RecordLockLost(_resourceId, _lockId, ProviderTag);
                     break;
                 }
             }
@@ -150,29 +131,14 @@ public sealed class OracleDistributedLockHandle : IDistributedLockHandle
         }
     }
 
-    private void ExecuteKeepalive(object? state)
-    {
-        if (Interlocked.CompareExchange(ref _isDisposed, 0, 0) != 0)
-        {
-            return;
-        }
-
-        try
-        {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "SELECT 1 FROM DUAL";
-            cmd.CommandTimeout = _commandTimeoutSeconds;
-            cmd.ExecuteScalar();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Oracle lock keepalive failed for resource '{ResourceId}'. Triggering HandleLostToken.", _resourceId);
-            SafeCancelHandleLost();
-            DistributedLockMetrics.RecordLockLost(_resourceId, _lockId);
-        }
-    }
-
-    /// <inheritdoc />
+    /// <summary>
+    /// Asynchronously stops the keepalive monitor, releases the Oracle lock (<c>DBMS_LOCK.RELEASE</c>), and disposes the dedicated database connection.
+    /// </summary>
+    /// <remarks>
+    /// Calling this method multiple times is safe and idempotent; subsequent calls complete immediately.
+    /// If lock release fails or returns certain error codes, the connection pool is cleared before disposing the connection.
+    /// </remarks>
+    /// <returns>A <see cref="ValueTask"/> representing the asynchronous (or synchronously completed) lock release operation.</returns>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
@@ -199,37 +165,71 @@ public sealed class OracleDistributedLockHandle : IDistributedLockHandle
         finally
         {
             _disposalCts.Dispose();
-            _handleLostCts.Dispose();
 
+            var evictPool = false;
             try
             {
                 if (_connection.State == ConnectionState.Open)
                 {
                     await using var command = _connection.CreateCommand();
                     command.CommandText = """
-                        DECLARE
-                            v_res INTEGER;
                         BEGIN
-                            v_res := DBMS_LOCK.RELEASE(:LockHandle);
+                            :Result := DBMS_LOCK.RELEASE(:LockHandle);
                         END;
                         """;
                     command.CommandTimeout = _commandTimeoutSeconds;
+                    if (command is OracleCommand oracleCommand)
+                    {
+                        oracleCommand.BindByName = true;
+                    }
+
+                    var pResult = command.CreateParameter();
+                    pResult.ParameterName = "Result";
+                    pResult.DbType = DbType.Int32;
+                    pResult.Direction = ParameterDirection.Output;
+                    command.Parameters.Add(pResult);
 
                     var p = command.CreateParameter();
                     p.ParameterName = "LockHandle";
+                    p.DbType = DbType.String;
                     p.Value = _lockHandle;
                     command.Parameters.Add(p);
 
                     await command.ExecuteNonQueryAsync().ConfigureAwait(false);
-                    _logger.LogInformation("Released Oracle lock for resource '{ResourceId}'.", _resourceId);
+
+                    var returnCode = pResult.Value != null && !Convert.IsDBNull(pResult.Value)
+                        ? Convert.ToInt32(pResult.Value, CultureInfo.InvariantCulture)
+                        : 0;
+
+                    if (returnCode != 0)
+                    {
+                        if (returnCode is 3 or 5)
+                        {
+                            evictPool = true;
+                        }
+
+                        _logger.LogWarning("DBMS_LOCK.RELEASE returned non-zero code {ReturnCode} for resource '{ResourceId}'.", returnCode, _resourceId);
+                    }
+                    else if (_logger.IsEnabled(LogLevel.Debug))
+                    {
+                        _logger.LogDebug("Released Oracle lock for resource '{ResourceId}'.", _resourceId);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Error releasing Oracle lock for resource '{ResourceId}'. The connection will be closed.", _resourceId);
+                evictPool = true;
+                _logger.LogWarning(ex, "Error releasing Oracle lock for resource '{ResourceId}'. Evicting pooled connection.", _resourceId);
             }
             finally
             {
+                DistributedLockMetrics.RecordHoldDuration(_resourceId, DistributedLockMetrics.LockTypeSession, Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds, ProviderTag);
+
+                if (evictPool && _connection is OracleConnection oracleConnection)
+                {
+                    OracleConnection.ClearPool(oracleConnection);
+                }
+
                 await _connection.DisposeAsync().ConfigureAwait(false);
             }
         }

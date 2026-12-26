@@ -11,7 +11,7 @@ Accepted
 
 ---
 
-[← Previous: ADR-002](adr-002-distributed-lock-options-and-di-registration.md) | [Index](README.md) | [Next: ADR-004 →](adr-004-opentelemetry-metrics-and-observability.md)
+[← Previous: ADR-002](adr-002-distributed-lock-options-and-di-registration.md) | [Index](readme.md) | [Next: ADR-004 →](adr-004-opentelemetry-metrics-and-observability.md)
 
 ---
 
@@ -42,6 +42,7 @@ We introduce an active **Keepalive Heartbeat** mechanism alongside a cooperative
        CancellationToken HandleLostToken { get; }
        string ResourceId { get; }
        long LockId { get; }
+       long? FencingToken => null; // Added in v2.0.0 (ADR-009)
    }
    ```
 2. **Periodic Keepalive Cycle (`PeriodicTimer`)**:
@@ -78,4 +79,4 @@ We introduce an active **Keepalive Heartbeat** mechanism alongside a cooperative
 
 ---
 
-[← Previous: ADR-002](adr-002-distributed-lock-options-and-di-registration.md) | [Index](README.md) | [Next: ADR-004 →](adr-004-opentelemetry-metrics-and-observability.md)
+[← Previous: ADR-002](adr-002-distributed-lock-options-and-di-registration.md) | [Index](readme.md) | [Next: ADR-004 →](adr-004-opentelemetry-metrics-and-observability.md)

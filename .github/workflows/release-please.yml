@@ -31,6 +31,9 @@
 
 name: Release Please
 
+permissions:
+  contents: read
+
 on:
   push:
     branches:
