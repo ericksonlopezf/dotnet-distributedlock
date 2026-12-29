@@ -41,6 +41,8 @@ where $U \sim \text{Uniform}(0, 1)$ is sampled from `Random.Shared`, and the bas
 $$\text{interval}_{k+1} = \min(\text{interval}_k \times 1.5, \text{MaxPollingInterval})$$
 This distributes polling queries evenly across the time window.
 
+> **Implementation Note (`v2.0.0`)**: While the original 2026-09-03 formula used `1.5`, the current production backoff in `PostgresDistributedLockProvider`, `SqliteDistributedLockProvider`, and `RedisDistributedLockProvider` doubles the base polling interval (`* 2.0`) up to the configured ceiling.
+
 ### 2.3. Idiomatic DI Registration Extensions
 Extension methods are provided under the standard `Microsoft.Extensions.DependencyInjection` namespace:
 ```csharp

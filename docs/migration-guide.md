@@ -142,7 +142,7 @@ services.AddSqlServerDistributedLock(
 When migrating between engines, verify the following behavioral differences:
 
 1. **Transaction-Scoped Locks (`IDbTransaction`)**:  
-   Supported by PostgreSQL (`PostgresTransactionLockExtensions`), SQL Server (`SqlServerTransactionLockExtensions`), MySQL (`MySqlTransactionLockExtensions`), MariaDB (`MariaDbTransactionLockExtensions`), and Oracle (`OracleTransactionLockExtensions`). Note that MySQL, MariaDB, and Oracle native lock primitives (`GET_LOCK` and `DBMS_LOCK.REQUEST(release_on_commit => FALSE)`) remain session-scoped under the hood and require explicit disposal of the returned handle.
+   Supported by PostgreSQL (`PostgresTransactionLockExtensions`), SQL Server (`SqlServerTransactionLockExtensions`), MySQL (`MySqlTransactionLockExtensions`), MariaDB (`MariaDbTransactionLockExtensions`), and Oracle (`OracleTransactionLockExtensions`). Oracle transaction locks invoke `DBMS_LOCK.REQUEST(..., release_on_commit => TRUE)` and release automatically on `COMMIT` or `ROLLBACK` (just like PostgreSQL and SQL Server). By contrast, MySQL and MariaDB `GET_LOCK` primitives remain session-scoped under the hood and require explicit disposal of the returned handle.
 2. **Fencing Tokens (`IDistributedLockHandle.FencingToken`)**:  
    Populated automatically by `SqliteDistributedLockProvider` (`long?`). Relational advisory locks and Redis return `null` unless wrapped by a custom fencing provider.
 3. **Connection Pooling**:  

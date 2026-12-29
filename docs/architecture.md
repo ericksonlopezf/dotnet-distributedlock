@@ -87,10 +87,10 @@ All provider packages depend strictly on `EricksonLopez.DistributedLock.Abstract
 | `Abstractions` | `EricksonLopez.Result` (`4.0.0`) only *(zero driver dependencies)* |
 | `PostgreSql` | Pure `System.Data.Common` (`DbConnection`) + `Microsoft.Extensions.*` *(consumer brings `Npgsql`)* |
 | `SqlServer` | `Microsoft.Data.SqlClient` (`7.1.0`) + `System.Security.Cryptography.Pkcs` (`10.0.16` CVE pin) + `Microsoft.Extensions.*` |
-| `MySql` / `MariaDb` | `MySqlConnector` (`2.6.2`) + `Microsoft.Extensions.*` |
-| `Oracle` | `Oracle.ManagedDataAccess.Core` (`23.26.301`) + `Microsoft.Extensions.*` |
-| `Sqlite` | `Microsoft.Data.Sqlite` (`10.0.12`) + `Microsoft.Extensions.*` |
-| `Redis` | `StackExchange.Redis` (`2.12.14`, Partial AOT) + `Microsoft.Extensions.*` |
+| `MySql` / `MariaDb` | `MySqlConnector` (`3.1.0`) + `Microsoft.Extensions.*` (`10.0.16`) |
+| `Oracle` | `Oracle.ManagedDataAccess.Core` (`23.26.401`) + `Microsoft.Extensions.*` (`10.0.16`) |
+| `Sqlite` | `Microsoft.Data.Sqlite` (`10.0.16`) + `Microsoft.Extensions.*` (`10.0.16`) |
+| `Redis` | `StackExchange.Redis` (`3.6.0`, Partial AOT) + `Microsoft.Extensions.*` (`10.0.16`) |
 
 ```mermaid
 flowchart LR

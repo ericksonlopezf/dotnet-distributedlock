@@ -44,13 +44,13 @@ Under peak traffic spikes, clients report high rates of `DistributedLockErrors.T
 
 ---
 
-## 3. `InvalidOperationException: The transaction connection is null or closed`
+## 3. `ArgumentException` / `InvalidOperationException`: `The transaction connection is null or closed`
 
 ### Symptom
-Calling `TryAcquireInTransactionAsync` throws an `InvalidOperationException`.
+Constructing `new PostgresDistributedLockProvider(transaction, logger)` throws `ArgumentException`, or calling `TryAcquireInTransactionAsync` throws `InvalidOperationException`.
 
 ### Root Cause
-The `IDbTransaction` or `DbTransaction` instance supplied to the method was invoked on a connection that was either already closed, disposed, or not yet opened.
+The `IDbTransaction` or `DbTransaction` instance supplied to the constructor or extension method was bound to a connection that was either `null`, already closed, or disposed.
 
 ### Remediation
 Ensure the connection is opened and the transaction remains active until after the lock is acquired:

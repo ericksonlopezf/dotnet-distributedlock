@@ -44,7 +44,7 @@ graph TD
 
     subgraph Phase4["Stage 4: Release Pipeline (Tags: v*.*.* / Release Please)"]
         MutationCheck["Verify Mutation Gate Status (verify-mutation-gate.js)"]
-        SNKRestore["Restore Strong Name Key (SNK_KEY, PublicSign=false)"]
+        SNKRestore["Verify Standard 2A Keypair (EricksonLopez.snk, PublicSign=false)"]
         ReleasePack["Pack Release Artifacts (8 nupkg + 8 snupkg)"]
         Sigstore["Sigstore Provenance Attestation"]
         NuGetPush["Push to NuGet Gallery (OIDC NuGet/login)"]
@@ -76,7 +76,7 @@ The repository defines six workflow definitions located in `.github/workflows/`:
      - Begins SonarCloud analysis (`ericksonlopezf_dotnet-distributedlock`) when `secrets.SONAR_TOKEN` is present.
      - `dotnet build EricksonLopez.DistributedLock.slnx -c Release --no-restore` (`TreatWarningsAsErrors=true` in `Directory.Build.props`).
      - Executes unit/architecture tests with OpenCover/Cobertura coverage (`--filter "FullyQualifiedName!~IntegrationTests"`) and Docker-backed `IntegrationTests` (`ELDL_REQUIRE_DOCKER=1`).
-     - Completes SonarCloud analysis and uploads coverage to Codecov using `codecov/codecov-action@v5.5.5` (`secrets.CODECOV_TOKEN`, `continue-on-error: true`).
+     - Completes SonarCloud analysis and uploads coverage to Codecov using `codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1` (`secrets.CODECOV_TOKEN`, `continue-on-error: true`).
   3. **`aot-smoke-test`** (Depends on `fast-checks`):
      - `dotnet publish tests/EricksonLopez.DistributedLock.AotSmokeTest/EricksonLopez.DistributedLock.AotSmokeTest.csproj -c Release -r linux-x64 /p:PublishAot=true /warnaserror` and executes the compiled binary.
   4. **`pack-validation`** (Depends on `build-and-test`, `aot-smoke-test`):
@@ -97,23 +97,23 @@ The repository defines six workflow definitions located in `.github/workflows/`:
   - `workflow_call` (invoked conditionally by `publish.yml`)
 - **Jobs**:
   1. **`detect-changes`**: Executes `./scripts/detect-affected-projects.ps1` across all 8 production configs (`stryker-config.json` plus the 7 dialect configs).
-  2. **`mutation-test`**: Restores `EricksonLopez.snk` from `secrets.SNK_KEY` if set, builds Release, installs `dotnet-stryker` `4.14.0`, runs `dotnet stryker` with `STRYKER_MUTATION_RUN=true`, and records summary JSONs via `scripts/record-stryker-result.js`.
+  2. **`mutation-test`**: Builds Release with Standard 2A strong naming (`EricksonLopez.snk`, `<PublicSign>false</PublicSign>`, disabled only under `STRYKER_MUTATION_RUN=true` to avoid `CS7027`), installs `dotnet-stryker` `4.14.0`, runs `dotnet stryker`, and records summary JSONs via `scripts/record-stryker-result.js`.
   3. **`mutation-gate-summary`**: Aggregates killed/total mutants, publishes `mutation-testing/stryker` commit status, and updates the `README.md` Mutation Score badge on `main` when all 8 packages pass.
 
 ### 5. `release-please.yml` — Automated Versioning & Release PRs
 - **Trigger**: `push` to `main`.
-- **Jobs**: Runs `googleapis/release-please-action@v4.4.1` against `.release-please-config.json` / `.release-please-manifest.json` (`skip-changelog` enabled; `CHANGELOG.md` maintained manually) and triggers `publish.yml` via `workflow_dispatch` when a release is created.
+- **Jobs**: Runs `googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1` against `.release-please-config.json` / `.release-please-manifest.json` (`skip-changelog` enabled; `CHANGELOG.md` maintained manually) and triggers `publish.yml` via `workflow_dispatch` when a release is created.
 
 ### 6. `publish.yml` — Automated NuGet Release
 - **Trigger**: `push` of tags matching `v*.*.*` and `workflow_dispatch` (optional `version` input).
 - **Jobs**:
-  1. **`mutation-gate-check`**: Executes `scripts/verify-mutation-gate.js` via `actions/github-script@v7.1.0` to verify `mutation-testing/stryker` gate freshness and zero `src/` drift.
+  1. **`mutation-gate-check`**: Executes `scripts/verify-mutation-gate.js` via `actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0` to verify `mutation-testing/stryker` gate freshness and zero `src/` drift.
   2. **`stryker-gate`**: Conditionally invokes `mutation-testing.yml` (`Standard`, `run-all: true`) if fresh mutation evidence is missing.
   3. **`publish`**:
-     - Restores `EricksonLopez.snk` from `secrets.SNK_KEY` with `PublicSign=false`.
+     - Verifies the committed Standard 2A Strong Name full `PRIVATEKEYBLOB` keypair `EricksonLopez.snk` (`Length >= 596`, `0x07 0x02`, `<PublicSign>false</PublicSign>`, `PublicKeyToken=f3a287785b2818a1`).
      - Runs `./scripts/verify-compliance.ps1`, builds Release, runs unit and Docker integration tests (`ELDL_REQUIRE_DOCKER=1`), uploads coverage to Codecov, and packs all 8 `.nupkg` / `.snupkg` artifacts.
-     - Generates Sigstore build provenance attestation (`actions/attest-build-provenance@v2.4.0`).
-     - Authenticates to NuGet.org via **NuGet Trusted Publishing (OIDC)** (`NuGet/login@v1.2.0`, `user: ericksonlopezf`) without static NuGet API keys, pushes with `--skip-duplicate`, and creates a GitHub Release on tag pushes (`softprops/action-gh-release@v2.6.2`).
+     - Generates Sigstore build provenance attestation (`actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2`).
+     - Authenticates to NuGet.org via **NuGet Trusted Publishing (OIDC)** (`NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0`, `user: ericksonlopezf`) without static NuGet API keys, pushes with `--skip-duplicate`, and creates a GitHub Release on tag pushes (`softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0`).
 
 ---
 
@@ -123,17 +123,16 @@ The repository defines six workflow definitions located in `.github/workflows/`:
 |---|---|---|
 | `SONAR_TOKEN` | `ci.yml` | SonarCloud analysis token (`ericksonlopezf_dotnet-distributedlock`). |
 | `CODECOV_TOKEN` | `ci.yml`, `publish.yml` | Authentication token for uploading Cobertura/OpenCover coverage reports to Codecov. |
-| `SNK_KEY` | `mutation-testing.yml`, `publish.yml` | Base64-encoded Strong Name private key restored as `EricksonLopez.snk` for full release signing. |
 | `GITHUB_TOKEN` | `ci.yml`, `mutation-testing.yml`, `release-please.yml` | Default GitHub Actions token for status checks, PR automation, and SonarCloud integration. |
 
-> **Supply Chain Note**: NuGet publishing uses **NuGet Trusted Publishing (OIDC)** via `NuGet/login@v1.2.0` (`id-token: write`) rather than long-lived static `NUGET_API_KEY` secrets.
+> **Supply Chain Note**: NuGet publishing uses **NuGet Trusted Publishing (OIDC)** via `NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0` (`id-token: write`) rather than long-lived static `NUGET_API_KEY` secrets, and strong-name signing uses Standard 2A (committed 596-byte `EricksonLopez.snk` with zero `SNK_KEY` secret).
 
 ---
 
 ## 4. Quality Gate Standards
 
 ### Code Coverage Policy
-- Unit test execution collects OpenCover/Cobertura coverage reports using `coverlet.collector` (`6.0.4`).
+- Unit test execution collects OpenCover/Cobertura coverage reports using `coverlet.collector` (`10.1.1`).
 - `.codecov.yml` enforces a `80%` minimum project and patch target (`threshold: 1%`, `require_ci_to_pass: true`).
 
 ### Mutation Testing Policy (Stryker.NET)
