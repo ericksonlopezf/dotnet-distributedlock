@@ -15,7 +15,7 @@ Allocation profile, zero-allocation contention paths, SHA-256 key derivation des
 | `IDistributedLockHandle.DisposeAsync` (transaction-bound) | **0 B** — transaction advisory locks release automatically on `COMMIT`/`ROLLBACK` and return `ValueTask.CompletedTask` directly (MySQL/MariaDB `GET_LOCK` explicitly invokes `RELEASE_LOCK`). |
 | `TryAcquireAsync` — session lock acquisition | Allocates a dedicated `DbConnection` (isolated from HTTP request pools), sealed lock handle instance, linked `CancellationTokenSource` instances, and a background `PeriodicTimer` keepalive task. |
 | SHA-256 Key Derivation (`GenerateLockId` / `ComputeDeterministicLockId`) | Stack-allocated `Span<byte>` (`stackalloc byte[32]` + `stackalloc byte[256]`) for resource keys `<= 256` UTF-8 bytes; rents from `ArrayPool<byte>.Shared` for larger keys up to `MaxResourceIdByteLength` (`16,384` UTF-8 bytes). |
-| OpenTelemetry Metrics (`DistributedLockMetrics`) | Bounded `O(1)` tag cardinality by default (`IncludeHighCardinalityTags = false`) using `TagList` passed by reference to `System.Diagnostics.Metrics.Meter`. |
+| OpenTelemetry Metrics (`DistributedLockMetrics`) | Bounded `O(1)` tag cardinality by default (`IncludeHighCardinalityTags = false`) using `ReadOnlySpan<KeyValuePair<string, object?>>` and direct `KeyValuePair` overloads on `System.Diagnostics.Metrics.Meter`. |
 
 ---
 

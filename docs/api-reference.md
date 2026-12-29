@@ -1188,7 +1188,7 @@ public static class MySqlDistributedLockExtensions // & MariaDbDistributedLockEx
 |---|---|---|---|---|
 | `connectionFactory` / `connectionString` | `Func<DbConnection>` / `string` | Dedicated connection factory or MySQL/MariaDB connection string. | Non-null factory / non-whitespace connection string (`ArgumentException`). | None (Required) |
 | `transaction` / `connection` | `IDbTransaction` / `DbTransaction` / `IDbConnection` | Active transaction (`*TransactionLockExtensions`) or ambient connection (`Provider`). | MariaDB forbids acquiring a 2nd concurrent lock on the same shared ambient connection (`InvalidOperationException`). | None (Required) |
-| `resourceId` | `string` | User lock key (`GET_LOCK` / `RELEASE_LOCK`). | Keys `> 64` chars or non-ASCII are deterministically hashed via SHA-256 (`MySqlLockOptions.Validate()`). | None (Required) |
+| `resourceId` | `string` | User lock key (`GET_LOCK` / `RELEASE_LOCK`). | Keys `> 64` chars (`resourceId.Length > 64`) are case-folded and deterministically hashed via SHA-256; keys `<= 64` chars are passed verbatim (`MySqlLockOptions.Validate()`). | None (Required) |
 | `options` / `configure` | `MySqlLockOptions?` / `MariaDbLockOptions?` | Options controlling `ScopeToDatabase`, `DatabaseScope`, and timeouts. | `MaxAcquisitionTimeoutSeconds` must be `> 0`. | `null` (`MaxAcquisitionTimeoutSeconds = 300`) |
 
 ### 3. Returns
@@ -1200,7 +1200,7 @@ public static class MySqlDistributedLockExtensions // & MariaDbDistributedLockEx
 - MySQL/MariaDB deadlock error `1213` maps to `DistributedLockErrors.DeadlockVictim`.
 
 ### 5. Remarks
-`GET_LOCK` / `RELEASE_LOCK` locks are session-scoped on the server (never released on `COMMIT`/`ROLLBACK`); `*TransactionLockExtensions` explicitly run `RELEASE_LOCK` in `DisposeAsync()` even after `CommitAsync()`. Keys > 64 chars or non-ASCII are hashed via SHA-256. Galera Cluster does not replicate `GET_LOCK`.
+`GET_LOCK` / `RELEASE_LOCK` locks are session-scoped on the server (never released on `COMMIT`/`ROLLBACK`); `*TransactionLockExtensions` explicitly run `RELEASE_LOCK` in `DisposeAsync()` even after `CommitAsync()`. Keys `> 64` chars (`resourceId.Length > 64`) are case-folded and hashed via SHA-256. Galera Cluster does not replicate `GET_LOCK`.
 
 ### 6. Basic Example
 ```csharp
